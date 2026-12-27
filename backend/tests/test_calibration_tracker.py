@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import math
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from app.calibration import (
+    Calibration,
+    calibration_from_payload,
+    sim_calibration,
+)
+from app.simulation import SimWorld
+from app.tracker import ArucoTracker, generate_marker_bitmap
+
+
+def test_sim_calibration_roundtrip_and_homography():
+    cal = sim_calibration()
+    assert cal.width_m == 5.0 and cal.height_m == 3.0
+    for floor in [(0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0), (2.5, 1.5), (1.2, 2.7)]:
+        px = cal.floor_to_pixel(*floor)
+        back = cal.pixel_to_floor(*px)
+        assert back == pytest.approx(floor, abs=1e-6)
+    # Esquinas exactas
+    assert cal.floor_to_pixel(0.0, 0.0) == pytest.approx(cal.corner_pixels[0], abs=1e-6)
+    assert cal.floor_to_pixel(5.0, 3.0) == pytest.approx(cal.corner_pixels[2], abs=1e-6)
+
+
+def test_calibration_rejects_bad_input():
+    with pytest.raises(ValueError):
+        Calibration(
+            corner_pixels=((0, 0), (10, 0), (10, 10)),  # type: ignore[arg-type]
+            width_m=2,
+            height_m=2,
+            frame_width=100,
+            frame_height=100,
+        )
+    # Orden incorrecto (zigzag)
+    with pytest.raises(ValueError):
+        calibration_from_payload(
+            {
+                "corner_pixels": [[10, 10], [90, 10], [10, 80], [90, 80]],
+                "width_m": 2,
+                "height_m": 2,
+                "frame_width": 100,
+                "frame_height": 100,
+            }
+        )
+    with pytest.raises(ValueError):
+        calibration_from_payload(
+            {
+                "corner_pixels": [[10, 10], [90, 10], [90, 80], [10, 80]],
+                "width_m": 0,
+                "height_m": 2,
+                "frame_width": 100,
+                "frame_height": 100,
+            }
+        )
+
+
+def test_calibration_scaled_to_preserves_floor_mapping():
+    cal = sim_calibration()
+    scaled = cal.scaled_to(1920, 1080)
+    assert scaled.corner_pixels[2] == pytest.approx((1780.0, 992.0))
+    assert scaled.pixel_to_floor(1780.0, 992.0) == pytest.approx((5.0, 3.0), abs=1e-6)
+
+
+def test_tracker_detects_simulated_robot_pose_and_heading():
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=10)
+    now = time.monotonic()
+    frame = sim.render(now)
+    assert frame.shape == (540, 960, 3)
+    result = tracker.detect(frame, cal, now)
+    assert result.detected is True
+    assert result.pose is not None
+    assert result.pose.x == pytest.approx(0.45, abs=0.03)
+    assert result.pose.y == pytest.approx(1.5, abs=0.03)
+    assert abs(result.pose.yaw_deg) < 3.0
+    assert result.marker_px and result.marker_px > 20
+
+    # Avanzar y girar a la izquierda: la pose debe reflejarlo.
+    sim.command("forward", now + 0.01)
+    f2 = sim.render(now + 0.5)
+    r2 = tracker.detect(f2, cal, now + 0.5)
+    assert r2.detected and r2.pose is not None
+    assert r2.pose.x > 0.55
+
+    sim.command("turn_left", now + 0.6)
+    f3 = sim.render(now + 1.1)
+    r3 = tracker.detect(f3, cal, now + 1.1)
+    assert r3.detected and r3.pose is not None
+    assert r3.pose.yaw_deg < -10.0
+
+
+def test_tracker_ignores_other_marker_ids_and_lost_frames():
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    tracker = ArucoTracker(marker_id=3, smoothing_alpha=1.0, min_marker_px=10, reset_after_seconds=0.2)
+    now = time.monotonic()
+    res = tracker.detect(sim.render(now), cal, now)
+    assert res.detected is False and res.pose is None
+
+    blank = np.full((540, 960, 3), 240, dtype=np.uint8)
+    tracker0 = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=10, reset_after_seconds=0.2)
+    assert tracker0.detect(sim.render(now), cal, now).detected
+    stale = tracker0.detect(blank, cal, now + 0.1)
+    assert stale.detected is False and stale.pose is not None
+    gone = tracker0.detect(blank, cal, now + 0.4)
+    assert gone.detected is False and gone.pose is None
+
+
+def test_marker_bitmap_is_black_and_white_square():
+    img = generate_marker_bitmap(7, 120)
+    assert img.shape == (120, 120)
+    assert set(np.unique(img)).issubset({0, 255})
+    # El borde del marcador es negro.
+    assert img[0, 0] == 0 and img[-1, -1] == 0

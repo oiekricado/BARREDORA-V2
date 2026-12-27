@@ -1,0 +1,46 @@
+name: barredora-os
+
+# Variante para Coolify cuando la webcam USB está conectada al servidor.
+# Solo cambia respecto a docker-compose.yml en el bloque `devices`.
+# Ajusta CAMERA_DEVICE en Coolify si tu webcam no es /dev/video0.
+
+services:
+  barredora:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    expose:
+      - "8000"
+    environment:
+      DATA_DIR: "/app/data"
+      WEB_DIR: "/app/web"
+      APP_PASSWORD: "${APP_PASSWORD:-}"
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      APP_TIMEZONE: "${APP_TIMEZONE:-America/Mexico_City}"
+      TZ: "${APP_TIMEZONE:-America/Mexico_City}"
+      CAMERA_WIDTH: "${CAMERA_WIDTH:-960}"
+      CAMERA_HEIGHT: "${CAMERA_HEIGHT:-540}"
+      CAMERA_SOURCE: "${CAMERA_SOURCE:-0}"
+      CAMERA_FPS: "${CAMERA_FPS:-8}"
+      IR_BACKEND: "${IR_BACKEND:-sim}"
+      HA_URL: "${HA_URL:-}"
+      HA_TOKEN: "${HA_TOKEN:-}"
+      ESP32_URL: "${ESP32_URL:-}"
+      ESP32_TOKEN: "${ESP32_TOKEN:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    volumes:
+      - barredora_data:/app/data
+    devices:
+      - "${CAMERA_DEVICE:-/dev/video0}:/dev/video0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  barredora_data:

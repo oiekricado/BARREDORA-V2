@@ -1,0 +1,55 @@
+name: barredora-os
+
+# Archivo pensado para Coolify (sin puertos publicados en el host: el proxy de
+# Coolify enruta el dominio al puerto 8000 del servicio "barredora").
+# Para probar en local: usa también docker-compose.local.yml (ver README).
+
+services:
+  barredora:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    expose:
+      - "8000"
+    environment:
+      DATA_DIR: "/app/data"
+      WEB_DIR: "/app/web"
+      # Contraseña de acceso a la interfaz. Si queda vacía, la app no pide login.
+      APP_PASSWORD: "${APP_PASSWORD:-}"
+      # Secreto para firmar la cookie de sesión (recomendado: cadena aleatoria larga).
+      SESSION_SECRET: "${SESSION_SECRET:-}"
+      # Pon true cuando publiques la app por HTTPS (Coolify con dominio y TLS).
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      APP_TIMEZONE: "${APP_TIMEZONE:-America/Mexico_City}"
+      TZ: "${APP_TIMEZONE:-America/Mexico_City}"
+      CAMERA_WIDTH: "${CAMERA_WIDTH:-960}"
+      CAMERA_HEIGHT: "${CAMERA_HEIGHT:-540}"
+      # Valores iniciales (solo se aplican en el primer arranque; después se
+      # editan desde la interfaz y se guardan en /app/data/barredora.db).
+      CAMERA_SOURCE: "${CAMERA_SOURCE:-sim}"
+      CAMERA_FPS: "${CAMERA_FPS:-8}"
+      IR_BACKEND: "${IR_BACKEND:-sim}"
+      HA_URL: "${HA_URL:-}"
+      HA_TOKEN: "${HA_TOKEN:-}"
+      ESP32_URL: "${ESP32_URL:-}"
+      ESP32_TOKEN: "${ESP32_TOKEN:-}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+    volumes:
+      - barredora_data:/app/data
+    # ---------------------------------------------------------------- webcam USB
+    # Para usar una webcam USB conectada físicamente al servidor, usa
+    # docker-compose.webcam.yml (o descomenta estas líneas). El dispositivo debe
+    # existir en el host; si no existe, Docker no arrancará el contenedor.
+    # devices:
+    #   - "${CAMERA_DEVICE:-/dev/video0}:/dev/video0"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  barredora_data:
