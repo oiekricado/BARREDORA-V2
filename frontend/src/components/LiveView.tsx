@@ -135,7 +135,7 @@ export function LiveView({ state }: { state: AppState }) {
           </span>
           <div>
             <span>Orientación</span>
-            <strong>{pose ? `${pose.yaw_deg.toFixed(0)}°` : "—"}</strong>
+            <strong>{pose ? `${Math.round(pose.yaw_deg) || 0}°` : "—"}</strong>
           </div>
         </div>
         <div className="meta-chip">

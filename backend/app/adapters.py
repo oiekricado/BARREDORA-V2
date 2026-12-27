@@ -63,7 +63,7 @@ class SimAdapter(BaseAdapter):
 
     def __init__(self, world: Any | None = None) -> None:
         self._world = world
-        self.label = "Simulación" if world is not None else "Simulación (sin robot)"
+        self.label = "Simulación" if world is not None else "Simulación (dry-run)"
         self.ready = True
 
     def send(self, action: str, repeat: int = 1) -> None:

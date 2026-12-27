@@ -457,9 +457,9 @@ Variables de entorno del servidor (ver `.env.example`):
 | `DATA_DIR`, `WEB_DIR` | `/app/data`, `/app/web` | Rutas internas del contenedor. |
 | `LOG_LEVEL` | `INFO` | Nivel de logs (`DEBUG` para depurar comandos). |
 
-Los valores iniciales de cámara/IR/navegación solo se aplican si la base de datos está vacía; después
-manda lo guardado desde la interfaz. `APP_PASSWORD`, `SESSION_SECRET`, `COOKIE_SECURE`,
-`APP_TIMEZONE`, `CAMERA_WIDTH`, `CAMERA_HEIGHT` y `DATA_DIR` sí se leen siempre del entorno.
+Los valores iniciales de cámara/IR/navegación y `APP_TIMEZONE` solo se aplican si la base de datos
+está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SESSION_SECRET`,
+`COOKIE_SECURE`, `CAMERA_WIDTH`, `CAMERA_HEIGHT` y `DATA_DIR` sí se leen siempre del entorno.
 
 ## Desarrollo, pruebas y CI
 
