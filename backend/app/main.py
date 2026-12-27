@@ -81,9 +81,14 @@ def create_app(env: EnvConfig | None = None, controller: Controller | None = Non
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
         path = request.url.path
-        if path.startswith("/api/") and not path.startswith("/api/auth/"):
-            if not auth.is_authenticated(request):
+        if path.startswith("/api/"):
+            if not path.startswith("/api/auth/") and not auth.is_authenticated(request):
                 return JSONResponse({"detail": "No autenticado."}, status_code=401)
+            # Cualquier uso autenticado de la API cuenta como actividad y mantiene
+            # despierto al controlador (o lo despierta si estaba en ahorro).
+            ctrl = getattr(request.app.state, "controller", None)
+            if ctrl is not None and path != "/api/auth/status":
+                ctrl.note_activity(path)
         return await call_next(request)
 
     # ------------------------------------------------------------ excepciones
@@ -304,27 +309,31 @@ def create_app(env: EnvConfig | None = None, controller: Controller | None = Non
         ctrl = _controller(request)
 
         async def mjpeg_generator():
+            ctrl.stream_started()
             last_seq = -1
-            while True:
-                if await request.is_disconnected():
-                    break
-                jpeg, seq = await run_in_threadpool(ctrl.wait_for_jpeg, last_seq, overlay, 2.0)
-                if jpeg is None:
-                    await asyncio.sleep(0.05)
-                    continue
-                last_seq = seq
-                try:
-                    yield (
-                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                        + str(len(jpeg)).encode("ascii")
-                        + b"\r\n\r\n"
-                        + jpeg
-                        + b"\r\n"
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    break
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    jpeg, seq = await run_in_threadpool(ctrl.wait_for_jpeg, last_seq, overlay, 2.0)
+                    if jpeg is None:
+                        await asyncio.sleep(0.05)
+                        continue
+                    last_seq = seq
+                    try:
+                        yield (
+                            b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            + str(len(jpeg)).encode("ascii")
+                            + b"\r\n\r\n"
+                            + jpeg
+                            + b"\r\n"
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        break
+            finally:
+                ctrl.stream_stopped()
 
         return StreamingResponse(
             mjpeg_generator(),

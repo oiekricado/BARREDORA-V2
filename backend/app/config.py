@@ -113,6 +113,11 @@ class Settings(BaseModel):
     sim_turn_step_deg: float = Field(default=15.0, ge=3.0, le=60.0)
     sim_step_duration_s: float = Field(default=0.28, ge=0.05, le=3.0)
 
+    # Ahorro de energía (hibernación cuando no hay actividad)
+    power_save_enabled: bool = True
+    idle_sleep_after_s: float = Field(default=30.0, ge=1.0, le=3600.0)
+    schedule_prewake_s: float = Field(default=25.0, ge=5.0, le=300.0)
+
     # Sistema
     timezone: str = "America/Mexico_City"
 
@@ -233,6 +238,12 @@ def initial_settings(env: EnvConfig) -> Settings:
         "WALL_MARGIN_M": ("wall_margin_m", float),
         "ROBOT_RADIUS_M": ("robot_radius_m", float),
         "LOST_TIMEOUT_S": ("lost_timeout_s", float),
+        "POWER_SAVE_ENABLED": (
+            "power_save_enabled",
+            lambda value: str(value).strip().lower() in ("1", "true", "yes", "on", "si", "sí"),
+        ),
+        "IDLE_SLEEP_AFTER_S": ("idle_sleep_after_s", float),
+        "SCHEDULE_PREWAKE_S": ("schedule_prewake_s", float),
     }
     for env_name, (field, caster) in env_map.items():
         if env_name in os.environ and os.environ[env_name] != "":

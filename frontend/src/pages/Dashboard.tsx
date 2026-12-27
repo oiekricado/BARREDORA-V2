@@ -8,6 +8,7 @@ import {
   Cpu,
   Crosshair,
   Layers,
+  Moon,
   Route as RouteIcon,
   ShieldAlert,
   Target,
@@ -193,14 +194,25 @@ export function Dashboard() {
           </Link>
         </div>
       )}
-      {!state.camera.online && (
+      {state.power?.sleeping && (
+        <div className="page-alert">
+          <span className="page-alert-icon">
+            <Moon size={20} />
+          </span>
+          <div>
+            <strong>Modo ahorro de energía</strong>
+            <span>La cámara y el detector están en reposo. Se activan con tu próxima interacción o al llegar un horario.</span>
+          </div>
+        </div>
+      )}
+      {!state.camera.online && Boolean(state.camera.error) && !state.power?.sleeping && (
         <div className="page-alert danger">
           <span className="page-alert-icon">
             <CameraOff size={20} />
           </span>
           <div>
             <strong>La cámara no está entregando imagen</strong>
-            <span>{state.camera.error ?? "Revisa la fuente de cámara o vuelve al modo simulación."}</span>
+            <span>{state.camera.error}</span>
           </div>
           <Link to="/configuracion" className="btn btn-secondary btn-sm">
             Revisar cámara <ArrowUpRight size={15} />

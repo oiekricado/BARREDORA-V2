@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -72,9 +73,31 @@ DEMO_ZONES: list[dict[str, Any]] = [
 ]
 
 
+def _next_schedule_occurrence(sched: dict[str, Any], now_local: datetime, tz: ZoneInfo) -> datetime | None:
+    """Próxima fecha/hora local en la que debe ejecutarse un horario (hasta 8 días)."""
+    if not sched.get("enabled") or not sched.get("days"):
+        return None
+    try:
+        hh, mm = (int(part) for part in str(sched.get("time", "")).split(":"))
+    except (TypeError, ValueError):
+        return None
+    for offset in range(0, 8):
+        day = (now_local + timedelta(days=offset)).date()
+        if day.weekday() not in sched["days"]:
+            continue
+        candidate = datetime.combine(day, dt_time(hh, mm), tzinfo=tz)
+        if candidate > now_local:
+            return candidate
+    return None
+
+
 class Controller:
     def __init__(self, env: EnvConfig) -> None:
         self.env = env
+        try:
+            cv2.setNumThreads(max(1, int(os.environ.get("CV2_NUM_THREADS", "1"))))
+        except (TypeError, ValueError):
+            cv2.setNumThreads(1)
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
         self._start_lock = threading.Lock()
@@ -88,9 +111,19 @@ class Controller:
         self._reconfiguring = False
         self._stream_id = 0
         self._frame_seq = 0
-        self._overlay_jpeg: bytes | None = None
-        self._raw_jpeg: bytes | None = None
         self._frame_time: float | None = None
+        self._last_raw_frame: Any = None
+        self._last_overlay_frame: Any = None
+        self._overlay_frame_seq = 0
+        self._jpeg_cache: dict[str, tuple[int, bytes]] = {}
+        self._encode_lock = threading.Lock()
+        # Ahorro de energía / hibernación
+        self._wake_event = threading.Event()
+        self._stream_clients = 0
+        self._power_sleeping = False
+        self._wake_requested = False
+        self._wake_reason: str | None = None
+        self._wake_until: float = time.monotonic() + 30.0
 
         self.db = Database(env.data_dir / "barredora.db")
 
@@ -348,11 +381,14 @@ class Controller:
             )
             self._sim.set_avoid_zones(self.zones)
         else:
+            # El lector va ligeramente por delante del bucle para que siempre haya
+            # un frame fresco, pero sin decodificar a los FPS nativos de la cámara.
+            reader_fps = min(15.0, max(2.0, float(settings.camera_fps) * 1.25))
             self._camera = CameraStream(
                 source,
                 width=self._frame_w,
                 height=self._frame_h,
-                fps=max(5.0, float(settings.camera_fps)),
+                fps=reader_fps,
             )
 
         self._tracker = ArucoTracker(
@@ -386,9 +422,19 @@ class Controller:
             "fps": 0.0,
         }
         with self._frame_cond:
-            self._overlay_jpeg = None
-            self._raw_jpeg = None
+            self._last_raw_frame = None
+            self._last_overlay_frame = None
+            self._overlay_frame_seq = 0
+            self._frame_seq = 0
             self._frame_time = None
+            self._jpeg_cache = {}
+            self._frame_cond.notify_all()
+        now = time.monotonic()
+        self._power_sleeping = False
+        self._wake_requested = False
+        self._wake_reason = None
+        self._wake_event.clear()
+        self._wake_until = now + max(1.0, float(settings.idle_sleep_after_s))
 
     def _on_command_result(self, result: CommandResult) -> None:
         log.debug(
@@ -401,6 +447,8 @@ class Controller:
 
     def _start_loop_entities(self) -> None:
         with self._lifecycle_lock:
+            with self._lock:
+                self._wake_until = time.monotonic() + max(1.0, float(self.settings.idle_sleep_after_s))
             if self._camera is not None:
                 self._camera.start()
             loop_stop = threading.Event()
@@ -415,6 +463,8 @@ class Controller:
             stop = self._loop_stop
             if stop is not None:
                 stop.set()
+            # Despierta al bucle si estaba hibernando para que pueda salir.
+            self._wake_event.set()
             thread = self._loop_thread
             if thread is not None and thread.is_alive() and thread is not threading.current_thread():
                 thread.join(timeout=9.0)
@@ -425,6 +475,85 @@ class Controller:
             camera = self._camera
             if camera is not None:
                 camera.stop()
+
+    # ------------------------------------------------------ ahorro de energía
+    def wake(self, reason: str = "manual", hold_s: float | None = None) -> bool:
+        """Solicita salir de la hibernación y mantiene el sistema despierto `hold_s` segundos.
+
+        Devuelve True si el sistema estaba durmiendo cuando se solicitó el wake.
+        El hilo de control es el único que arranca/detiene la cámara.
+        """
+        now = time.monotonic()
+        with self._lock:
+            if self._closing:
+                return False
+            hold = float(self.settings.idle_sleep_after_s if hold_s is None else hold_s)
+            self._wake_until = max(self._wake_until, now + max(0.5, hold))
+            self._wake_reason = reason
+            was_sleeping = self._power_sleeping
+            self._wake_requested = True
+            self._wake_event.set()
+        if was_sleeping:
+            log.info("Ahorro de energía: activación solicitada (%s).", reason)
+        return was_sleeping
+
+    def note_activity(self, reason: str = "api", hold_s: float | None = None) -> bool:
+        """Reinicia el temporizador de inactividad (y despierta si hace falta)."""
+        with self._lock:
+            if self._closing or not self.settings.power_save_enabled:
+                return False
+        return self.wake(reason, hold_s)
+
+    def stream_started(self) -> None:
+        with self._lock:
+            self._stream_clients += 1
+
+    def stream_stopped(self) -> None:
+        with self._lock:
+            self._stream_clients = max(0, self._stream_clients - 1)
+
+    def _enter_sleep_if_due(self) -> bool:
+        """Si no hay actividad ni misión activa, detiene cámara y bucle (hibernación)."""
+        now = time.monotonic()
+        with self._lock:
+            if not self.settings.power_save_enabled or self._closing or self._reconfiguring:
+                return False
+            if self._mission is not None and self._mission.is_active:
+                return False
+            # Nota: la hibernación se gobierna por actividad de la API (la UI
+            # sondea /api/state mientras está visible), no por conexiones MJPEG:
+            # un <img> oculto o huérfano en el navegador no debe impedir dormir.
+            if now < self._wake_until:
+                return False
+            self._power_sleeping = True
+            self._wake_requested = False
+            self._wake_reason = None
+            self._wake_event.clear()
+            self._stream_id += 1
+            camera = self._camera
+            self._telemetry.update(
+                {
+                    "detected": False,
+                    "pose": None,
+                    "raw_pose": None,
+                    "marker_px": None,
+                    "last_seen_mono": None,
+                    "last_tick_mono": None,
+                    "fps": 0.0,
+                }
+            )
+            with self._frame_cond:
+                self._last_raw_frame = None
+                self._last_overlay_frame = None
+                self._overlay_frame_seq = 0
+                self._frame_seq = 0
+                self._frame_time = None
+                self._jpeg_cache = {}
+                self._frame_cond.notify_all()
+        if camera is not None:
+            camera.stop()
+        log.info("Ahorro de energía: cámara y detector en reposo (sin actividad).")
+        return True
 
     def start(self) -> None:
         with self._lifecycle_lock:
@@ -495,6 +624,41 @@ class Controller:
     def _loop_main(self, stop_event: threading.Event) -> None:
         last_seq = -1
         while not stop_event.is_set():
+            # ------------------------------------------------------ hibernación
+            with self._lock:
+                sleeping = self._power_sleeping
+                wake_requested = self._wake_requested
+                wake_reason = self._wake_reason
+            if sleeping:
+                if not wake_requested:
+                    self._wake_event.wait(0.5)
+                    continue
+                with self._lock:
+                    self._power_sleeping = False
+                    self._wake_requested = False
+                    self._wake_event.clear()
+                    self._stream_id += 1
+                    self._telemetry.update(
+                        {
+                            "detected": False,
+                            "pose": None,
+                            "raw_pose": None,
+                            "marker_px": None,
+                            "last_seen_mono": None,
+                            "last_tick_mono": None,
+                            "fps": 0.0,
+                        }
+                    )
+                    camera = self._camera
+                if camera is not None:
+                    camera.start()
+                last_seq = -1
+                log.info("Ahorro de energía: despertando (%s).", wake_reason or "actividad")
+                continue
+            if self._enter_sleep_if_due():
+                last_seq = -1
+                continue
+
             t0 = time.monotonic()
             fps_target = max(2, int(self.settings.camera_fps))
             interval = 1.0 / fps_target
@@ -616,17 +780,15 @@ class Controller:
             now=now,
         )
 
-        ok_overlay, buf_overlay = cv2.imencode(
-            ".jpg", overlay, [int(cv2.IMWRITE_JPEG_QUALITY), 82]
-        )
-        ok_raw, buf_raw = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-        if ok_overlay and ok_raw:
-            with self._frame_cond:
-                self._overlay_jpeg = bytes(buf_overlay)
-                self._raw_jpeg = bytes(buf_raw)
-                self._frame_seq += 1
-                self._frame_time = now
-                self._frame_cond.notify_all()
+        # Guardamos los frames y codificamos JPEG bajo demanda (en los hilos de
+        # stream/snapshot). Así el bucle no gasta CPU codificando si nadie mira.
+        with self._frame_cond:
+            self._last_raw_frame = frame
+            self._last_overlay_frame = overlay
+            self._overlay_frame_seq = self._frame_seq + 1
+            self._frame_seq = self._overlay_frame_seq
+            self._frame_time = now
+            self._frame_cond.notify_all()
 
         with self._lock:
             last = self._telemetry.get("last_tick_mono")
@@ -638,20 +800,46 @@ class Controller:
             self._telemetry["last_tick_mono"] = now
 
     # ------------------------------------------------------------------ stream
+    def _encode_cached(self, overlay: bool) -> tuple[bytes | None, int]:
+        """Codifica el último frame como JPEG solo cuando alguien lo pide (con caché)."""
+        key = "overlay" if overlay else "raw"
+        quality = 82 if overlay else 80
+        with self._encode_lock:
+            with self._frame_cond:
+                seq = self._frame_seq
+                frame = self._last_overlay_frame if overlay else self._last_raw_frame
+                cached = self._jpeg_cache.get(key)
+            if frame is None or seq <= 0:
+                return None, 0
+            if cached is not None and cached[0] >= seq:
+                return cached[1], cached[0]
+            try:
+                ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+            except Exception:
+                log.exception("Error codificando JPEG")
+                return None, seq
+            if not ok:
+                return None, seq
+            data = bytes(buf)
+            with self._frame_cond:
+                self._jpeg_cache[key] = (seq, data)
+            return data, seq
+
     def wait_for_jpeg(self, last_seq: int, overlay: bool, timeout: float = 2.0) -> tuple[bytes | None, int]:
         with self._frame_cond:
-            if self._frame_seq <= last_seq:
+            if self._frame_seq <= last_seq or self._frame_seq <= 0:
                 self._frame_cond.wait(timeout=timeout)
-            jpeg = self._overlay_jpeg if overlay else self._raw_jpeg
-            return jpeg, self._frame_seq
+            seq = self._frame_seq
+        if seq <= 0:
+            return None, seq
+        return self._encode_cached(overlay)
 
     def snapshot_jpeg(self, overlay: bool = True, wait: float = 1.5) -> bytes | None:
         with self._frame_cond:
-            jpeg = self._overlay_jpeg if overlay else self._raw_jpeg
-            if jpeg is None and wait > 0:
+            if self._frame_seq <= 0 and wait > 0:
                 self._frame_cond.wait(timeout=wait)
-                jpeg = self._overlay_jpeg if overlay else self._raw_jpeg
-            return jpeg
+        jpeg, _seq = self._encode_cached(overlay)
+        return jpeg
 
     # =====================================================================
     # Estado
@@ -691,10 +879,21 @@ class Controller:
             frame_w, frame_h = self._frame_w, self._frame_h
             kind = camera_kind(settings.camera_source)
             busy = self._is_busy_locked()
+            calibrated = self.calibration is not None
+            phys_sleeping = self._power_sleeping
+            wake_requested = self._wake_requested
+            wake_reason = self._wake_reason
+            wake_until = self._wake_until
+            stream_clients = self._stream_clients
+        sleeping = bool(phys_sleeping and not wake_requested)
         if kind == "sim":
-            cam_online = True
+            cam_online = not phys_sleeping
             cam_error = None
-            cam_age = None if self._frame_time is None else round(max(0.0, now - self._frame_time), 2)
+            cam_age = None if (self._frame_time is None or not cam_online) else round(max(0.0, now - self._frame_time), 2)
+        elif phys_sleeping:
+            cam_online = False
+            cam_error = None
+            cam_age = None
         else:
             cam_status = camera.status() if camera is not None else {"online": False, "error": "Cámara no inicializada", "last_frame_age_s": None}
             cam_online = bool(cam_status.get("online"))
@@ -730,7 +929,18 @@ class Controller:
                 "stream_id": stream_id,
                 "last_frame_age_s": cam_age,
             },
-            "calibrated": self.calibration is not None,
+            "calibrated": calibrated,
+            "power": {
+                "enabled": bool(settings.power_save_enabled),
+                "sleeping": sleeping,
+                "wake_reason": wake_reason if not phys_sleeping else None,
+                "idle_seconds_left": (
+                    0.0
+                    if sleeping or not settings.power_save_enabled
+                    else round(max(0.0, wake_until - now), 1)
+                ),
+                "stream_clients": stream_clients,
+            },
             "tracking": {
                 "detected": bool(telemetry.get("detected")),
                 "pose": telemetry.get("pose"),
@@ -758,14 +968,24 @@ class Controller:
         st = self.get_state()
         camera = st["camera"]
         loop_alive = bool(self._loop_thread is not None and self._loop_thread.is_alive())
-        # El contenedor sigue sano aunque la cámara esté caída: la UI debe poder
-        # avisar y permitir cambiar la fuente sin que Docker lo reinicie en bucle.
+        # El contenedor sigue sano aunque la cámara esté caída o hibernando: la UI
+        # debe poder avisar y permitir cambiar la fuente sin que Docker lo reinicie.
         healthy = loop_alive and not st["reconfiguring"]
+        sleeping = bool(st["power"]["sleeping"])
+        if healthy and camera["online"]:
+            status = "ok"
+        elif healthy and sleeping:
+            status = "sleeping"
+        elif healthy:
+            status = "degraded"
+        else:
+            status = "unhealthy"
         return {
-            "status": "ok" if (healthy and camera["online"]) else ("degraded" if healthy else "unhealthy"),
+            "status": status,
             "healthy": healthy,
             "version": __version__,
             "camera": {"online": camera["online"], "kind": camera["kind"], "error": camera["error"]},
+            "power": {"sleeping": sleeping, "enabled": st["power"]["enabled"]},
             "loop_alive": loop_alive,
             "calibrated": st["calibrated"],
             "backend": st["adapter"]["backend"],
@@ -1136,16 +1356,10 @@ class Controller:
             for zid in valid_ids
         ]
         next_run: str | None = None
-        if sched.get("enabled") and valid_ids and sched.get("days"):
-            hh, mm = (int(part) for part in sched["time"].split(":"))
-            for offset in range(0, 8):
-                day = (now_local + timedelta(days=offset)).date()
-                if day.weekday() not in sched["days"]:
-                    continue
-                cand = datetime.combine(day, dt_time(hh, mm), tzinfo=tz)
-                if cand > now_local:
-                    next_run = cand.isoformat(timespec="seconds")
-                    break
+        if valid_ids and sched.get("days"):
+            candidate = _next_schedule_occurrence(sched, now_local, tz)
+            if candidate is not None:
+                next_run = candidate.isoformat(timespec="seconds")
         return {
             **sched,
             "zones": zone_infos,
@@ -1219,9 +1433,19 @@ class Controller:
         tz = ZoneInfo(settings.timezone)
         now_local = datetime.now(tz)
         clean_ids = {str(z["id"]) for z in zones if z.get("type") == "clean"}
+        prewake_s = float(settings.schedule_prewake_s)
         for sched in self.db.list_schedules():
             if not sched.get("enabled"):
                 continue
+            valid_ids = [zid for zid in sched["zone_ids"] if zid in clean_ids]
+            # Despertar anticipado: si hay un horario cerca, salimos de la
+            # hibernación unos segundos antes para que la cámara detecte el ArUco.
+            if settings.power_save_enabled and valid_ids:
+                next_dt = _next_schedule_occurrence(sched, now_local, tz)
+                if next_dt is not None:
+                    secs_until = (next_dt - now_local).total_seconds()
+                    if 0.0 < secs_until <= prewake_s + 1.0:
+                        self.wake("schedule_prewake", hold_s=secs_until + 120.0)
             hh, mm = (int(part) for part in sched["time"].split(":"))
             if now_local.weekday() not in sched["days"]:
                 continue
@@ -1239,7 +1463,6 @@ class Controller:
                         continue
                 except ValueError:
                     pass
-            valid_ids = [zid for zid in sched["zone_ids"] if zid in clean_ids]
             if not valid_ids:
                 log.warning("Horario «%s» omitido: sus zonas ya no existen.", sched["name"])
                 self._schedule_attempts[int(sched["id"])] = occurrence

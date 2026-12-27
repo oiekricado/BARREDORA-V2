@@ -45,7 +45,7 @@ function defaultForm(zoneIds: string[]): ScheduleInput {
 }
 
 export function SchedulesPage() {
-  const { zones, state, syncState } = useApp();
+  const { zones, state, syncState, settings } = useApp();
   const toast = useToast();
   const navigate = useNavigate();
   const cleanZones = useMemo(() => zones.filter((z) => z.type === "clean"), [zones]);
@@ -546,8 +546,10 @@ export function SchedulesPage() {
           <div className="schedules-note">
             <Info size={15} />
             <span>
-              Los horarios se ejecutan en la zona horaria del servidor ({state.server_timezone}). Si la barredora no está
-              visible por la cámara en ese momento, la limpieza no se inicia y se muestra el aviso en el panel.
+              Los horarios se ejecutan en la zona horaria del servidor ({state.server_timezone}). Si la app está en
+              ahorro de energía, la cámara se activa automáticamente {Math.round(settings.schedule_prewake_s)} s antes de
+              cada horario para detectar la barredora. Si no está visible en ese momento, la limpieza no se inicia y se
+              muestra el aviso en el panel.
             </span>
           </div>
         </section>

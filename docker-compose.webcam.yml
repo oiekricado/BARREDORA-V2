@@ -30,6 +30,10 @@ services:
       HA_TOKEN: "${HA_TOKEN:-}"
       ESP32_URL: "${ESP32_URL:-}"
       ESP32_TOKEN: "${ESP32_TOKEN:-}"
+      POWER_SAVE_ENABLED: "${POWER_SAVE_ENABLED:-true}"
+      IDLE_SLEEP_AFTER_S: "${IDLE_SLEEP_AFTER_S:-30}"
+      SCHEDULE_PREWAKE_S: "${SCHEDULE_PREWAKE_S:-25}"
+      CV2_NUM_THREADS: "${CV2_NUM_THREADS:-1}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       - barredora_data:/app/data

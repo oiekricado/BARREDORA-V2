@@ -5,8 +5,10 @@ import {
   Camera,
   History as HistoryIcon,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Map as MapIcon,
+  Moon,
   Radio,
   Settings,
   ShieldCheck,
@@ -104,13 +106,26 @@ export function AppShell() {
   }
 
   const cameraOk = state.camera.online;
+  const sleeping = Boolean(state.power?.sleeping);
+  const waking = !cameraOk && !state.camera.error && !sleeping && !state.reconfiguring;
   const statusLabel = state.reconfiguring
     ? "Reiniciando…"
-    : cameraOk
-      ? activeMission
-        ? "Misión en curso"
-        : "Sistema en línea"
-      : "Cámara sin señal";
+    : sleeping
+      ? "En ahorro de energía"
+      : cameraOk
+        ? activeMission
+          ? "Misión en curso"
+          : "Sistema en línea"
+        : waking
+          ? "Conectando cámara…"
+          : "Cámara sin señal";
+  const statusClass = cx(
+    "status-pill",
+    sleeping && "status-sleep",
+    waking && "status-waking",
+    !cameraOk && !sleeping && !waking && "status-offline",
+    cameraOk && activeMission && "status-active",
+  );
 
   return (
     <div className="app-shell">
@@ -151,13 +166,13 @@ export function AppShell() {
           <div className="side-status-card">
             <div className="side-status-row">
               <span className="side-status-icon">
-                {cameraOk ? <Camera size={16} /> : <WifiOff size={16} />}
+                {cameraOk ? <Camera size={16} /> : sleeping || waking ? <Moon size={16} /> : <WifiOff size={16} />}
               </span>
               <div>
                 <span>Cámara</span>
-                <strong>{state.camera.label}</strong>
+                <strong>{sleeping ? "En reposo" : cameraOk ? state.camera.label : waking ? "Conectando…" : state.camera.label}</strong>
               </div>
-              <span className={cx("dot", cameraOk ? "dot-green" : "dot-red")} />
+              <span className={cx("dot", cameraOk ? "dot-green" : sleeping || waking ? "dot-amber" : "dot-red")} />
             </div>
             <div className="side-status-row">
               <span className="side-status-icon">
@@ -207,8 +222,16 @@ export function AppShell() {
             </div>
           </div>
           <div className="topbar-actions">
-            <div className={cx("status-pill", !cameraOk && "status-offline", activeMission && "status-active")}>
-              {cameraOk ? <Wifi size={15} /> : <WifiOff size={15} />}
+            <div className={statusClass}>
+              {sleeping ? (
+                <Moon size={15} />
+              ) : waking ? (
+                <Loader2 size={15} className="spin" />
+              ) : cameraOk ? (
+                <Wifi size={15} />
+              ) : (
+                <WifiOff size={15} />
+              )}
               <span>{statusLabel}</span>
             </div>
             <button

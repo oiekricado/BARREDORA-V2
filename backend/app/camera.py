@@ -76,6 +76,7 @@ class CameraStream:
         self.width = int(width)
         self.height = int(height)
         self.fps = float(fps)
+        self._interval = 1.0 / max(1.0, float(fps))
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -144,13 +145,25 @@ class CameraStream:
 
                 backoff = 1.0
                 self._restarts += 1
+                last_emit = 0.0
                 while not self._stop.is_set():
-                    ok, frame = cap.read()
+                    # Descartamos los frames que sobran con grab() (barato) y solo
+                    # decodificamos/redimensionamos a la frecuencia configurada.
+                    if not cap.grab():
+                        with self._lock:
+                            self._online = False
+                            self._error = "Se perdió la señal de la cámara. Reconectando…"
+                        break
+                    read_at = time.monotonic()
+                    if last_emit and (read_at - last_emit) < (self._interval - 0.004):
+                        continue
+                    ok, frame = cap.retrieve()
                     if not ok or frame is None or getattr(frame, "size", 0) == 0:
                         with self._lock:
                             self._online = False
                             self._error = "Se perdió la señal de la cámara. Reconectando…"
                         break
+                    last_emit = read_at
                     if frame.shape[1] != self.width or frame.shape[0] != self.height:
                         frame = cv2.resize(frame, (self.width, self.height), interpolation=cv2.INTER_AREA)
                     with self._lock:

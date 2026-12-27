@@ -12,6 +12,7 @@ import {
   Download,
   Info,
   Loader2,
+  Moon,
   Radio,
   Save,
   ShieldCheck,
@@ -930,6 +931,99 @@ export function SettingsPage() {
             </div>
           </div>
         </details>
+      </section>
+
+      {/* ---------------------------------------------------- Ahorro de energía */}
+      <section className="card settings-card" id="ahorro">
+        <div className="card-head">
+          <div className="card-title-wrap">
+            <span className="icon-badge blue">
+              <Moon size={19} />
+            </span>
+            <div>
+              <h2>Ahorro de energía</h2>
+              <p>Hiberna la cámara y el detector ArUco cuando no hay actividad para reducir el consumo del servidor.</p>
+            </div>
+          </div>
+          <span className={cx("badge", form.power_save_enabled ? "badge-teal" : "badge-slate")}>
+            <span className="badge-dot" />
+            {form.power_save_enabled ? "Activo" : "Desactivado"}
+          </span>
+        </div>
+
+        <label className="switch-row compact">
+          <span>
+            <strong>Hibernar cuando no haya actividad</strong>
+            <small>
+              Al cerrar u ocultar la app, tras el tiempo de espera se detienen la cámara, el detector y el stream. Se
+              despierta al abrir/usar la app, enviar comandos o antes de un horario. Una misión activa nunca se duerme.
+            </small>
+          </span>
+          <span className="switch">
+            <input
+              type="checkbox"
+              checked={form.power_save_enabled}
+              onChange={(event) => update("power_save_enabled", event.target.checked)}
+            />
+            <span className="switch-track" />
+          </span>
+        </label>
+
+        <div className="field-grid three">
+          <div className="form-field">
+            <label className="field-label" htmlFor="idle-sleep">
+              Espera antes de hibernar (s)
+            </label>
+            <input
+              id="idle-sleep"
+              className="input"
+              type="number"
+              min={1}
+              max={3600}
+              step={1}
+              value={form.idle_sleep_after_s}
+              disabled={!form.power_save_enabled}
+              onChange={(event) => updateNumber("idle_sleep_after_s", event.target.value)}
+            />
+            <span className="field-help">
+              Segundos sin actividad de la app ni misiones activas antes de apagar la cámara. Recomendado: 20–60 s.
+            </span>
+          </div>
+          <div className="form-field">
+            <label className="field-label" htmlFor="prewake">
+              Anticipación de horarios (s)
+            </label>
+            <input
+              id="prewake"
+              className="input"
+              type="number"
+              min={5}
+              max={300}
+              step={5}
+              value={form.schedule_prewake_s}
+              disabled={!form.power_save_enabled}
+              onChange={(event) => updateNumber("schedule_prewake_s", event.target.value)}
+            />
+            <span className="field-help">
+              La cámara despierta este tiempo antes de cada horario para abrir el dispositivo y detectar el marcador.
+            </span>
+          </div>
+          <div className="form-field">
+            <span className="field-label">Comportamiento</span>
+            <div className="readonly-pill ok">Hibernación automática + despertar por actividad</div>
+            <span className="field-help">
+              Abrir el panel, calibrar, editar zonas o usar el control manual mantiene el sistema despierto mientras
+              trabajas. Si la pestaña queda en segundo plano, el video se pausa solo.
+            </span>
+          </div>
+        </div>
+        <div className="inline-alert info compact">
+          <Info size={16} />
+          <span>
+            En una webcam USB, hibernar también libera el dispositivo. El primer frame al despertar puede tardar 1–3 s;
+            durante ese momento verás «Conectando con la cámara…».
+          </span>
+        </div>
       </section>
 
       {/* --------------------------------------------------------- Calibración */}

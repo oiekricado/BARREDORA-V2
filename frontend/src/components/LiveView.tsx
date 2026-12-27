@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -8,6 +8,7 @@ import {
   Crosshair,
   Loader2,
   MapPin,
+  Moon,
   Radio,
 } from "lucide-react";
 import type { AppState } from "../types";
@@ -20,34 +21,73 @@ export function LiveView({ state }: { state: AppState }) {
   const [nonce, setNonce] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { camera, tracking, adapter } = state;
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const { camera, tracking, adapter, power } = state;
+  const sleeping = Boolean(power?.sleeping);
 
   useEffect(() => {
     setLoaded(false);
     setFailed(false);
   }, [camera.stream_id, nonce]);
 
+  // Pausar la transmisión cuando la pestaña queda oculta: así el servidor deja
+  // de codificar/enviar MJPEG y puede entrar en ahorro de energía.
   useEffect(() => {
-    if (camera.online && !failed) return;
+    const onVisibility = () => {
+      const nowVisible = document.visibilityState !== "hidden";
+      setVisible(nowVisible);
+      if (nowVisible) {
+        setFailed(false);
+        setLoaded(false);
+        setNonce((value) => value + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (!visible || sleeping || (camera.online && !failed)) return;
     const timer = window.setTimeout(() => {
       setFailed(false);
       setNonce((value) => value + 1);
     }, 3200);
     return () => window.clearTimeout(timer);
-  }, [failed, camera.online]);
+  }, [failed, camera.online, visible, sleeping]);
 
-  const showImage = camera.online && !failed;
+  const showImage = camera.online && !failed && visible && !sleeping;
+
+  // Al ocultar la pestaña o pausar, retiramos el src del <img> para abortar la
+  // conexión MJPEG y no dejar transferencia de red residual.
+  useEffect(() => {
+    const img = imgRef.current;
+    if (img && !showImage) {
+      img.removeAttribute("src");
+    }
+  }, [showImage]);
+
   const pose = tracking.pose;
-  const markerLabel = tracking.detected ? "Detectado" : pose ? "Señal débil" : "Buscando…";
+  const markerLabel = sleeping
+    ? "En reposo"
+    : tracking.detected
+      ? "Detectado"
+      : pose
+        ? "Señal débil"
+        : camera.online
+          ? "Buscando…"
+          : "—";
+  const pillMode = !visible ? "paused" : sleeping ? "rest" : camera.online ? "live" : "off";
 
   return (
     <section className="camera-card card">
       <div className="camera-frame" style={{ aspectRatio: `${camera.width} / ${camera.height}` }}>
-        {showImage && (
+        {(camera.online || showImage) && (
           <img
+            ref={imgRef}
             key={`${camera.stream_id}-${nonce}`}
-            className={cx("camera-img", loaded && "is-loaded")}
-            src={streamUrl(camera.stream_id, nonce, true)}
+            className={cx("camera-img", showImage && loaded && "is-loaded")}
+            src={showImage ? streamUrl(camera.stream_id, nonce, true) : undefined}
             alt="Vista en vivo de la cámara con el recorrido y las zonas"
             onLoad={() => setLoaded(true)}
             onError={() => {
@@ -59,28 +99,43 @@ export function LiveView({ state }: { state: AppState }) {
 
         {(!showImage || !loaded) && (
           <div className="camera-placeholder">
-            {camera.online && !failed ? (
+            {!visible ? (
+              <>
+                <Moon size={32} />
+                <strong>Transmisión pausada</strong>
+                <span>La cámara se reanudará automáticamente al volver a esta pestaña.</span>
+              </>
+            ) : sleeping ? (
+              <>
+                <Moon size={32} />
+                <strong>Cámara en reposo</strong>
+                <span>El servidor está en ahorro de energía. Se activa al usar la app o al llegar un horario.</span>
+              </>
+            ) : camera.online && !failed ? (
               <>
                 <Loader2 size={30} className="spin" />
                 <span>Conectando con la cámara…</span>
               </>
-            ) : (
+            ) : camera.error ? (
               <>
                 <CameraOff size={34} />
                 <strong>Sin señal de la cámara</strong>
-                <span>{camera.error ?? "Comprueba la conexión o cambia la fuente en Configuración."}</span>
-                {camera.error && (
-                  <Link to="/configuracion" className="btn btn-ghost btn-sm">
-                    Revisar cámara
-                  </Link>
-                )}
+                <span>{camera.error}</span>
+                <Link to="/configuracion" className="btn btn-ghost btn-sm">
+                  Revisar cámara
+                </Link>
+              </>
+            ) : (
+              <>
+                <Loader2 size={30} className="spin" />
+                <span>Conectando con la cámara…</span>
               </>
             )}
           </div>
         )}
 
         <div className="camera-overlay-top">
-          {camera.online ? (
+          {pillMode === "live" ? (
             <span className={cx("live-pill", state.mission?.active && "live-pill-mission")}>
               <span className="live-dot" />
               {state.mission?.active ? "MISIÓN EN VIVO" : "EN VIVO"}
@@ -88,7 +143,7 @@ export function LiveView({ state }: { state: AppState }) {
           ) : (
             <span className="live-pill live-pill-off">
               <span className="live-dot" />
-              SIN SEÑAL
+              {pillMode === "paused" ? "EN PAUSA" : pillMode === "rest" ? "EN REPOSO" : "SIN SEÑAL"}
             </span>
           )}
           <span className="glass-pill">
@@ -98,7 +153,7 @@ export function LiveView({ state }: { state: AppState }) {
         </div>
 
         <div className="camera-overlay-bottom">
-          {camera.online && !tracking.detected && (
+          {camera.online && !sleeping && !tracking.detected && (
             <span className="camera-alert">
               <AlertTriangle size={15} />
               {pose ? "Marcador ArUco inestable" : "Marcador ArUco no visible"}

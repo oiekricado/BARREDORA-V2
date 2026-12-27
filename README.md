@@ -56,6 +56,10 @@ puente ESP32 local).
   activo/inactivo y botón «Ejecutar ahora».
 - **Historial**: cada misión queda registrada en SQLite con duración, recorrido real, cobertura,
   franjas, zonas, origen y mensaje.
+- **Ahorro de energía**: cuando nadie usa la app (pestaña cerrada u oculta) la cámara, el detector
+  ArUco y la codificación de video se detienen por completo; el servidor despierta solo al abrir o
+  usar la app, al enviar comandos o unos segundos antes de un horario programado. Una misión activa
+  nunca se duerme.
 - **Listo para autoalojar**: Dockerfile multi-etapa, `docker-compose.yml` para Coolify, volumen
   persistente, healthcheck, login con contraseña única y cookie HttpOnly firmada, PWA instalable.
 
@@ -105,6 +109,38 @@ puente ESP32 local).
    el cooldown). El contenedor sigue sirviendo la interfaz aunque la cámara se desconecte.
 6. **Interfaz**: React + Vite consumen la API REST, el stream MJPEG y sondean `/api/state` cada
    500 ms. El backend sirve el frontend compilado en el mismo puerto (8000).
+
+### Ahorro de energía y rendimiento
+
+Pensado para servidores pequeños o compartidos:
+
+- **Hibernación automática** (`power_save_enabled`, activada por defecto): si no hay peticiones a
+  la API durante `idle_sleep_after_s` segundos (30 s por defecto) y no hay ninguna misión activa,
+  el bucle de control detiene la cámara (en webcam USB libera el dispositivo), deja de detectar
+  ArUco, no renderiza overlay ni codifica JPEG y se queda esperando con consumo mínimo. El hilo del
+  planificador sigue vivo comprobando horarios cada 5 s.
+- **Despertar manual**: abrir la Web, iniciar sesión, calibrar, editar zonas, usar el control
+  manual o cualquier llamada autenticada a la API reinicia el temporizador y, si estaba dormido,
+  arranca la cámara de nuevo. El panel muestra «Conectando con la cámara…» durante 1–3 s.
+- **Despertar por horario**: `schedule_prewake_s` (25 s por defecto) antes de cada horario
+  programado la cámara se enciende sola para abrir el dispositivo y detectar el marcador; a la hora
+  exacta se lanza la misión. Si la barredora no aparece, el horario se omite como siempre.
+- **Pestaña oculta**: al pasar la pestaña a segundo plano se pausa el sondeo y se retira el stream
+  MJPEG; al volver, se reanuda automáticamente. Si cierras el navegador, el servidor hiberna tras
+  el tiempo configurado.
+- **Misiones activas**: mientras una misión está en marcha o pausada, la hibernación nunca se
+  activa, aunque cierres el navegador.
+- **Otras optimizaciones**: el lector de cámara descarta frames con `grab()` y solo decodifica a
+  `camera_fps × 1.25` (no a los 30 fps nativos); los JPEG se codifican bajo demanda y solo cuando
+  hay un stream o snapshot que los pide (con caché por frame); OpenCV usa 1 hilo por defecto
+  (`CV2_NUM_THREADS=1`). En Configuración → Ahorro de energía puedes ajustar el interruptor, los
+  segundos de espera y la anticipación de horarios.
+
+Recomendaciones según tu servidor: deja `camera_fps` en 5–6 si el CPU va justo, usa 960×540 (o
+640×360) y evita dejar el panel abierto en primer plano sin necesidad. Si consumes solo la API o
+el stream MJPEG sin el panel web, la hibernación se activará igualmente tras la inactividad;
+desactívala (`POWER_SAVE_ENABLED=false` o desde Configuración) o sondea `/api/state`
+periódicamente si necesitas la cámara siempre encendida.
 
 ## El control remoto y sus funciones
 
@@ -192,7 +228,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 30 pruebas: geometría, ArUco, planificador, adaptadores, misiones, API y auth
+cd backend && pytest -q          # 33 pruebas: geometría, ArUco, planificador, adaptadores, misiones, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -314,6 +350,8 @@ pueden solaparse con todo.
   ahora**.
 - Un horario solo se ejecuta si la barredora está visible por la cámara en ese momento y no hay otra
   misión activa. Si no puede iniciarse, se registra un aviso en los logs y no se reintenta ese día.
+- Si el servidor está en ahorro de energía, la cámara despierta automáticamente
+  `schedule_prewake_s` segundos antes del horario para detectar el marcador.
 - Los horarios usan la zona horaria configurada en **Configuración → Sistema**.
 
 ### Historial
@@ -334,6 +372,8 @@ pueden solaparse con todo.
 - **Navegación y seguridad**: separación de franjas, margen interior, radio de la barredora, margen
   de zonas de evitar, tolerancias de waypoint y rumbo, timeout de pérdida del marcador, posición de
   la base y parámetros de simulación.
+- **Ahorro de energía**: interruptor de hibernación, espera antes de dormir y anticipación de
+  horarios. Por defecto hiberna a los 30 s sin actividad y despierta 25 s antes de cada horario.
 - **Calibración de cámara**: visor interactivo con 4 esquinas, medidas reales y guardado.
 - La barra inferior indica si hay cambios sin guardar y permite **Descartar** o **Guardar cambios**.
   Guardar reinicia la cámara y el controlador (unos instantes); no se permite mientras hay una
@@ -453,6 +493,10 @@ Variables de entorno del servidor (ver `.env.example`):
 | `CAMERA_SOURCE`, `CAMERA_FPS` | `sim`, `8` | Valores iniciales de cámara (primer arranque). |
 | `IR_BACKEND`, `HA_URL`, `HA_TOKEN`, `ESP32_URL`, `ESP32_TOKEN` | `sim`, vacíos | Valores iniciales de control IR. |
 | `HA_COMMANDS_JSON` | mapa de scripts | Mapa de comandos inicial en una línea JSON. |
+| `POWER_SAVE_ENABLED` | `true` | Hibernar cámara/detector sin actividad. |
+| `IDLE_SLEEP_AFTER_S` | `30` | Segundos sin actividad antes de hibernar. |
+| `SCHEDULE_PREWAKE_S` | `25` | Anticipación con la que despierta antes de un horario. |
+| `CV2_NUM_THREADS` | `1` | Hilos internos de OpenCV (1 = bajo consumo). |
 | `MARKER_ID`, `MARKER_OFFSET_DEG`, `COMMAND_COOLDOWN_S`, `LANE_SPACING_M`, `WALL_MARGIN_M`, `ROBOT_RADIUS_M`, `LOST_TIMEOUT_S` | ver `.env.example` | Valores iniciales de ArUco/navegación. |
 | `DATA_DIR`, `WEB_DIR` | `/app/data`, `/app/web` | Rutas internas del contenedor. |
 | `LOG_LEVEL` | `INFO` | Nivel de logs (`DEBUG` para depurar comandos). |
@@ -496,7 +540,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 30 pruebas pytest
+│   ├── tests/               # 33 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

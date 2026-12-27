@@ -38,6 +38,14 @@ export interface CameraState {
   last_frame_age_s: number | null;
 }
 
+export interface PowerState {
+  enabled: boolean;
+  sleeping: boolean;
+  wake_reason: string | null;
+  idle_seconds_left: number | null;
+  stream_clients: number;
+}
+
 export interface TrackingState {
   detected: boolean;
   pose: Pose | null;
@@ -177,6 +185,7 @@ export interface AppState {
   reconfiguring: boolean;
   camera: CameraState;
   calibrated: boolean;
+  power: PowerState;
   tracking: TrackingState;
   adapter: AdapterState;
   mission: MissionState | null;
@@ -245,6 +254,9 @@ export interface SettingsData {
   sim_backward_step_m: number;
   sim_turn_step_deg: number;
   sim_step_duration_s: number;
+  power_save_enabled: boolean;
+  idle_sleep_after_s: number;
+  schedule_prewake_s: number;
   timezone: string;
   ha_token_set: boolean;
   esp32_token_set: boolean;
