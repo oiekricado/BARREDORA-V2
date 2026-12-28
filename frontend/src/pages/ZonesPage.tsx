@@ -76,7 +76,8 @@ export function ZonesPage() {
   const { zones: savedZones, calibration, state, settings, refreshBootstrap, syncState } = useApp();
   const toast = useToast();
   const cal = calibration.calibration;
-  const autoMode = settings.cleaning_mode === "auto_guard";
+  const directMode = settings.cleaning_mode !== "route";
+  const spotMode = settings.cleaning_mode === "spot";
   const frameW = cal?.frame_width ?? state.camera.width;
   const frameH = cal?.frame_height ?? state.camera.height;
   const locked = state.busy || state.reconfiguring;
@@ -161,7 +162,7 @@ export function ZonesPage() {
   );
 
   useEffect(() => {
-    if (autoMode || locked || !cal || savedCleanIds.length === 0) {
+    if (directMode || locked || !cal || savedCleanIds.length === 0) {
       setPreviewRoute(null);
       setPreviewError(null);
       setPreviewLoading(false);
@@ -189,7 +190,7 @@ export function ZonesPage() {
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedGeomKey, cal?.updated_at, locked, savedCleanIds.join("|"), autoMode]);
+  }, [savedGeomKey, cal?.updated_at, locked, savedCleanIds.join("|"), directMode]);
 
   const routePixels = useMemo(
     () => (previewRoute && cal ? buildFloorRoute(previewRoute, cal) : null),
@@ -903,13 +904,14 @@ export function ZonesPage() {
               {previewLoading && <Loader2 size={18} className="spin muted-icon" />}
             </div>
 
-            {autoMode ? (
+            {directMode ? (
               <div className="inline-alert info compact">
                 <Info size={16} />
                 <span>
-                  Estrategia <strong>AUTO supervisado</strong>: las zonas de limpieza son de referencia y no generan una
-                  ruta. Las <strong>zonas de evitar</strong> se vigilan durante la limpieza AUTO: si la barredora se
-                  acerca, la app envía izquierda/derecha/atrás para alejarla.
+                  Estrategia <strong>{spotMode ? "Limpieza por punto" : "AUTO supervisado"}</strong>: las zonas de
+                  limpieza son de referencia y no generan una ruta. Las <strong>zonas de evitar</strong> se vigilan
+                  durante la limpieza {spotMode ? "Punto" : "AUTO"}: si la barredora se acerca, la app envía
+                  izquierda/derecha/atrás para alejarla.
                 </span>
               </div>
             ) : savedCleanIds.length === 0 ? (

@@ -10,6 +10,7 @@ import {
   Info,
   Layers,
   Loader2,
+  MapPin,
   Pause,
   Play,
   RefreshCw,
@@ -191,7 +192,7 @@ function ActiveMission({
         )}
         <button className="btn btn-danger-ghost btn-lg" onClick={onAbort} disabled={pendingAction !== null}>
           {pendingAction === "abort" ? <Loader2 size={18} className="spin" /> : <CircleStop size={18} />}
-          Cancelar misión
+          Cancelar y volver a la base
         </button>
       </div>
       {!running && !markerDetected && (
@@ -199,6 +200,9 @@ function ActiveMission({
           <Crosshair size={14} /> Reanudar se habilita cuando el marcador vuelve a detectarse.
         </p>
       )}
+      <p className="hint-line">
+        <Home size={14} /> Cancelar envía la barredora a la base; la parada de emergencia la detiene en el sitio.
+      </p>
     </div>
   );
 }
@@ -222,6 +226,9 @@ function ActiveAutoMission({
 }) {
   const running = mission.state === "running";
   const markerLost = mission.pause_reason === "marker_lost";
+  const spot = mission.mode === "spot";
+  const shortLabel = spot ? "Punto" : "AUTO";
+  const taskLabel = spot ? "Limpieza por punto" : "AUTO supervisado";
   const progress = Math.min(100, Math.max(0, mission.progress_pct));
   const zones = mission.avoid_zones ?? avoidZones;
   return (
@@ -229,7 +236,7 @@ function ActiveAutoMission({
       <div className="mission-progress-head">
         <div>
           <span className="section-kicker">
-            {running ? "AUTO supervisado" : markerLost ? "AUTO en pausa de seguridad" : "AUTO en pausa"}
+            {running ? taskLabel : markerLost ? `${shortLabel} en pausa de seguridad` : `${shortLabel} en pausa`}
           </span>
           <div className="mission-percent">
             <strong>{fmtClock(mission.elapsed_s)}</strong>
@@ -269,14 +276,14 @@ function ActiveAutoMission({
           <Crosshair size={16} />
           <span>
             El marcador ArUco dejó de verse y la barredora se detuvo. Vuelve a colocarla en cámara y pulsa Reanudar:
-            se enviará de nuevo la función AUTO.
+            se enviará de nuevo la función {shortLabel}.
           </span>
         </div>
       )}
       {!running && !markerLost && (
         <div className="inline-alert info">
           <Pause size={15} />
-          <span>La barredora está detenida. Al reanudar se vuelve a enviar la función AUTO.</span>
+          <span>La barredora está detenida. Al reanudar se vuelve a enviar la función {shortLabel}.</span>
         </div>
       )}
 
@@ -313,7 +320,7 @@ function ActiveAutoMission({
           ))
         ) : (
           <span className="hint-line">
-            <Info size={14} /> Sin zonas de evitar: la barredora limpia en AUTO sin intervenciones de la app.
+            <Info size={14} /> Sin zonas de evitar: la barredora limpia en {shortLabel} sin intervenciones de la app.
           </span>
         )}
       </div>
@@ -337,7 +344,7 @@ function ActiveAutoMission({
         )}
         <button className="btn btn-danger-ghost btn-lg" onClick={onAbort} disabled={pendingAction !== null}>
           {pendingAction === "abort" ? <Loader2 size={18} className="spin" /> : <CircleStop size={18} />}
-          Cancelar misión
+          Cancelar y volver a la base
         </button>
       </div>
       {!running && !markerDetected && (
@@ -345,6 +352,9 @@ function ActiveAutoMission({
           <Crosshair size={14} /> Reanudar se habilita cuando el marcador vuelve a detectarse.
         </p>
       )}
+      <p className="hint-line">
+        <Home size={14} /> Cancelar envía la barredora a la base; la parada de emergencia la detiene en el sitio.
+      </p>
     </div>
   );
 }
@@ -352,11 +362,14 @@ function ActiveAutoMission({
 function TerminalMission({ mission, onDismiss }: { mission: MissionState; onDismiss: () => void }) {
   const completed = mission.state === "completed";
   const aborted = mission.state === "aborted";
-  const auto = mission.mode === "auto_guard";
+  const direct = mission.mode !== "route";
+  const spot = mission.mode === "spot";
   const title = completed
-    ? auto
-      ? "¡Limpieza AUTO completada!"
-      : "¡Limpieza completada!"
+    ? spot
+      ? "¡Limpieza por punto completada!"
+      : mission.mode === "auto_guard"
+        ? "¡Limpieza AUTO completada!"
+        : "¡Limpieza completada!"
     : aborted
       ? "Misión cancelada"
       : "La misión no pudo completarse";
@@ -384,7 +397,7 @@ function TerminalMission({ mission, onDismiss }: { mission: MissionState; onDism
           <span>Recorrido</span>
           <strong>{fmtDistance(mission.distance_travelled_m)}</strong>
         </div>
-        {auto ? (
+        {direct ? (
           <>
             <div className="metric">
               <ShieldCheck size={16} />
@@ -415,14 +428,14 @@ function TerminalMission({ mission, onDismiss }: { mission: MissionState; onDism
         )}
       </div>
 
-      {completed && mission.auto_dock && (
+      {mission.dock_status && mission.dock_status !== "not_requested" && (
         <div className={cx("dock-note", mission.dock_status === "error" && "error")}>
           <Home size={16} />
           {mission.dock_status === "sent" || mission.dock_status === "sending"
             ? "Orden de regreso a la base enviada."
             : mission.dock_status === "error"
               ? "No se pudo enviar la orden de regreso a la base."
-              : "Sin regreso automático a la base."}
+              : ""}
         </div>
       )}
       {mission.last_error && !completed && (
@@ -442,7 +455,6 @@ function TerminalMission({ mission, onDismiss }: { mission: MissionState; onDism
 export function MissionCard() {
   const { state, zones, calibration, settings, syncState } = useApp();
   const toast = useToast();
-  const autoMode = settings.cleaning_mode === "auto_guard";
   const cleanZones = useMemo(() => zones.filter((z) => z.type === "clean"), [zones]);
   const avoidZones = useMemo(() => zones.filter((z) => z.type === "avoid"), [zones]);
   const zonesKey = cleanZones.map((z) => z.id).join("|");
@@ -459,6 +471,12 @@ export function MissionCard() {
   const active = Boolean(mission?.active);
   const showTerminal = Boolean(mission && !mission.active && mission.id !== dismissedId);
   const calibrated = calibration.calibration !== null;
+  const autoMode = settings.cleaning_mode === "auto_guard";
+  const spotMode = settings.cleaning_mode === "spot";
+  const directMode = autoMode || spotMode;
+  const directLabel = spotMode ? "Punto" : "AUTO";
+  const directTask = spotMode ? "Limpieza por punto" : "Limpieza AUTO";
+  const activeDirectLabel = mission?.mode === "spot" ? "Punto" : "AUTO";
 
   useEffect(() => {
     setSelected((prev) => {
@@ -471,7 +489,7 @@ export function MissionCard() {
 
   const requestPlan = useCallback(
     async (ids: string[], notifyError: boolean) => {
-      if (autoMode || !calibration.calibration || ids.length === 0 || active || state.busy) return;
+      if (directMode || !calibration.calibration || ids.length === 0 || active || state.busy) return;
       setPlanning(true);
       if (notifyError) setError(null);
       try {
@@ -486,12 +504,12 @@ export function MissionCard() {
         setPlanning(false);
       }
     },
-    [autoMode, calibration.calibration, active, state.busy, syncState, toast],
+    [directMode, calibration.calibration, active, state.busy, syncState, toast],
   );
 
   const selectedKey = selected.join("|");
   useEffect(() => {
-    if (autoMode || active || !calibrated || selected.length === 0) return;
+    if (directMode || active || !calibrated || selected.length === 0) return;
     if (planTimer.current) window.clearTimeout(planTimer.current);
     planTimer.current = window.setTimeout(() => {
       void requestPlan(selected, false);
@@ -500,10 +518,10 @@ export function MissionCard() {
       if (planTimer.current) window.clearTimeout(planTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedKey, zonesKey, calibrated, active, state.busy, state.tracking.detected, calibration.calibration?.updated_at, autoMode]);
+  }, [selectedKey, zonesKey, calibrated, active, state.busy, state.tracking.detected, calibration.calibration?.updated_at, directMode]);
 
   const preview: RouteSummary | null =
-    !autoMode && !active && state.route && !state.route.active ? state.route : null;
+    !directMode && !active && state.route && !state.route.active ? state.route : null;
   const previewMatches = Boolean(
     preview && [...(preview.zone_ids ?? [])].sort().join("|") === [...selected].sort().join("|"),
   );
@@ -514,8 +532,11 @@ export function MissionCard() {
     !starting &&
     !state.busy &&
     !state.reconfiguring &&
-    (autoMode || (!planning && selected.length > 0));
-  const autoDurationS = Math.max(0, Number(settings.auto_clean_duration_min) * 60);
+    (directMode || (!planning && selected.length > 0));
+  const directDurationS = Math.max(
+    0,
+    Number(spotMode ? settings.spot_clean_duration_min : settings.auto_clean_duration_min) * 60,
+  );
 
   function toggleZone(id: string) {
     if (active || state.busy) return;
@@ -536,12 +557,12 @@ export function MissionCard() {
     setStarting(true);
     setError(null);
     try {
-      const ids = autoMode ? cleanZones.map((z) => z.id) : selected;
+      const ids = directMode ? (spotMode ? [] : cleanZones.map((z) => z.id)) : selected;
       const result = await startMission(ids);
       setDismissedId(null);
       await syncState();
-      if (autoMode) {
-        toast.success(`Limpieza AUTO supervisada iniciada · ${fmtDuration(autoDurationS)}.`);
+      if (directMode) {
+        toast.success(`${directTask} iniciada · ${fmtDuration(directDurationS)}.`);
       } else {
         toast.success(`Limpieza iniciada · ${result.mission.waypoints_total} tramos planificados.`);
       }
@@ -571,7 +592,11 @@ export function MissionCard() {
     try {
       await resumeMission();
       await syncState();
-      toast.success(autoMode ? "Limpieza AUTO reanudada." : "Misión reanudada.");
+      toast.success(
+        activeDirectLabel && mission?.mode !== "route"
+          ? `${activeDirectLabel === "Punto" ? "Limpieza por punto" : "Limpieza AUTO"} reanudada.`
+          : "Misión reanudada.",
+      );
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -584,7 +609,7 @@ export function MissionCard() {
     try {
       const result = await abortMission();
       await syncState();
-      if (result.aborted) toast.info("Misión cancelada. La barredora quedó detenida.");
+      if (result.aborted) toast.info("Misión cancelada. Enviando la barredora a la base.");
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -595,29 +620,35 @@ export function MissionCard() {
   const badge = active ? (
     <span className={cx("badge", mission?.state === "paused" ? "badge-amber" : "badge-orange")}>
       <span className="badge-dot" />
-      {mission?.state === "running" && autoMode ? "AUTO en curso" : missionStateLabel(mission?.state)}
+      {mission?.state === "running" && mission.mode !== "route"
+        ? `${mission.mode === "spot" ? "Punto" : "AUTO"} en curso`
+        : missionStateLabel(mission?.state)}
     </span>
   ) : showTerminal && mission ? (
     <span className={cx("badge", mission.state === "completed" ? "badge-green" : mission.state === "aborted" ? "badge-slate" : "badge-red")}>
       {missionStateLabel(mission.state)}
     </span>
   ) : (
-    <span className="badge badge-slate">{autoMode ? "AUTO" : "Vista previa"}</span>
+    <span className="badge badge-slate">{directMode ? (spotMode ? "Punto" : "AUTO") : "Vista previa"}</span>
   );
 
   return (
     <section className="card mission-card">
       <div className="card-head">
         <div className="card-title-wrap">
-          <span className={cx("icon-badge", autoMode ? "blue" : "teal")}>
-            {autoMode ? <ShieldCheck size={19} /> : <Route size={19} />}
+          <span className={cx("icon-badge", directMode ? "blue" : "teal")}>
+            {spotMode ? <MapPin size={19} /> : autoMode ? <ShieldCheck size={19} /> : <Route size={19} />}
           </span>
           <div>
-            <h2>{autoMode ? "Limpieza AUTO supervisada" : "Misión de limpieza"}</h2>
+            <h2>
+              {spotMode ? "Limpieza por punto" : autoMode ? "Limpieza AUTO supervisada" : "Misión de limpieza"}
+            </h2>
             <p>
-              {autoMode
-                ? "La barredora limpia en modo AUTO; las flechas solo la alejan de las zonas de evitar."
-                : "Ruta en franjas paralelas, zona por zona, con regreso a la base."}
+              {spotMode
+                ? "La barredora limpia en modo Punto; las flechas solo la alejan de las zonas de evitar."
+                : autoMode
+                  ? "La barredora limpia en modo AUTO; las flechas solo la alejan de las zonas de evitar."
+                  : "Ruta en franjas paralelas, zona por zona, con regreso a la base."}
             </p>
           </div>
         </div>
@@ -639,7 +670,7 @@ export function MissionCard() {
           </Link>
         </div>
       ) : active && mission ? (
-        mission.mode === "auto_guard" ? (
+        mission.mode !== "route" ? (
           <ActiveAutoMission
             mission={mission}
             markerDetected={state.tracking.detected}
@@ -661,17 +692,21 @@ export function MissionCard() {
         )
       ) : showTerminal && mission ? (
         <TerminalMission mission={mission} onDismiss={() => setDismissedId(mission.id)} />
-      ) : autoMode ? (
+      ) : directMode ? (
         <div className="mission-setup">
           <div className="auto-intro">
             <span className="auto-intro-icon">
-              <ShieldCheck size={22} />
+              {spotMode ? <MapPin size={22} /> : <ShieldCheck size={22} />}
             </span>
             <div>
-              <strong>La barredora limpia con su propia función AUTO</strong>
+              <strong>
+                {spotMode
+                  ? "La barredora limpia con su propia función Punto (PIN)"
+                  : "La barredora limpia con su propia función AUTO"}
+              </strong>
               <span>
-                La app no la conduce por una ruta: solo vigila las zonas de evitar y la regresa a la base al terminar el
-                tiempo.
+                La app no la conduce por una ruta: activa la función {directLabel}, vigila las zonas de evitar y la
+                regresa a la base al terminar el tiempo.
               </span>
             </div>
           </div>
@@ -703,8 +738,8 @@ export function MissionCard() {
               <div className="inline-alert info compact">
                 <Info size={15} />
                 <span>
-                  No hay zonas de evitar: la barredora limpiará en AUTO sin que la app envíe flechas. Puedes dibujarlas en{" "}
-                  <Link to="/zonas">Zonas y rutas</Link>.
+                  No hay zonas de evitar: la barredora limpiará en {directLabel} sin que la app envíe flechas. Puedes
+                  dibujarlas en <Link to="/zonas">Zonas y rutas</Link>.
                 </span>
               </div>
             )}
@@ -712,7 +747,9 @@ export function MissionCard() {
 
           <div className="route-preview">
             <div className="route-preview-head">
-              <span className="section-kicker">Plan de limpieza AUTO</span>
+              <span className="section-kicker">
+                {spotMode ? "Plan de limpieza por punto" : "Plan de limpieza AUTO"}
+              </span>
               <span className="route-origin">
                 <ShieldCheck size={13} /> Guardia de zonas de evitar
               </span>
@@ -720,7 +757,7 @@ export function MissionCard() {
             <div className="auto-stats">
               <div>
                 <span>Duración programada</span>
-                <strong>{fmtDuration(autoDurationS)}</strong>
+                <strong>{fmtDuration(directDurationS)}</strong>
               </div>
               <div>
                 <span>Zonas de evitar</span>
@@ -762,13 +799,17 @@ export function MissionCard() {
           <div className="mission-actions">
             <button className="btn btn-primary btn-lg" onClick={handleStart} disabled={!canStart}>
               {starting ? <Loader2 size={19} className="spin" /> : <Play size={19} />}
-              {starting ? "Iniciando…" : "Iniciar AUTO supervisado"}
+              {starting
+                ? "Iniciando…"
+                : spotMode
+                  ? "Iniciar limpieza por punto"
+                  : "Iniciar AUTO supervisado"}
             </button>
           </div>
           <p className="hint-line">
             <Info size={14} />
-            La barredora debe estar despierta. Se enviará la escena AUTO; izquierda/derecha/atrás solo se usarán si se
-            acerca a una zona de evitar. Si pierde el marcador, se pausa automáticamente.
+            La barredora debe estar despierta. Se enviará la escena {directLabel}; izquierda/derecha/atrás solo se usarán
+            si se acerca a una zona de evitar. Si pierde el marcador, se pausa automáticamente.
           </p>
         </div>
       ) : cleanZones.length === 0 ? (

@@ -21,7 +21,7 @@ from shapely.geometry import Polygon
 
 from . import __version__
 from .adapters import AdapterError, CommandGateway, CommandResult, build_adapter
-from .auto_mission import AutoGuardMission
+from .auto_mission import AutoGuardMission, DIRECT_MODES
 from .calibration import (
     SIM_FRAME_HEIGHT,
     SIM_FRAME_WIDTH,
@@ -1194,9 +1194,10 @@ class Controller:
             if self._is_busy_locked():
                 raise ConflictError("Hay una misión activa. Termínala o cancélala antes de planificar otra ruta.")
             cleaning_mode = self.settings.cleaning_mode
-        if cleaning_mode == "auto_guard":
+        if cleaning_mode != "route":
+            label = "AUTO supervisado" if cleaning_mode == "auto_guard" else "Limpieza por punto"
             raise ValueError(
-                "La estrategia AUTO supervisado no usa rutas planificadas: inicia la limpieza directamente."
+                f"La estrategia {label} no usa rutas planificadas: inicia la limpieza directamente."
             )
         if not isinstance(zone_ids, list):
             raise ValueError("zone_ids debe ser una lista.")
@@ -1251,7 +1252,7 @@ class Controller:
                 raise ValueError(
                     "No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara e inténtalo de nuevo."
                 )
-            if settings.cleaning_mode == "auto_guard":
+            if settings.cleaning_mode in DIRECT_MODES:
                 assert gateway is not None
                 return self._start_auto_mission(zone_ids, source, settings, gateway, db)
             if not zone_ids:
@@ -1317,7 +1318,9 @@ class Controller:
         gateway: CommandGateway,
         db: Database,
     ) -> dict[str, Any]:
-        """Inicia una limpieza AUTO supervisada (sin ruta; flechas solo para zonas de evitar)."""
+        """Inicia una limpieza directa supervisada (AUTO o Punto, sin ruta)."""
+        mode = settings.cleaning_mode if settings.cleaning_mode in DIRECT_MODES else "auto_guard"
+        meta = DIRECT_MODES[mode]
         with self._lock:
             zones_copy = copy.deepcopy(self.zones)
         clean_by_id = {str(z["id"]): z for z in zones_copy if z.get("type") == "clean"}
@@ -1347,16 +1350,16 @@ class Controller:
                 "waypoints": 0,
             }
         )
-        # Arranque de la función AUTO nativa de la barredora.
-        result = gateway.send("auto", source="mission", force=True)
+        # Arranque de la función nativa de la barredora (AUTO o Punto/PIN).
+        result = gateway.send(meta["action"], source="mission", force=True)
         if not result.ok:
             db.finish_mission(
                 mission_id,
                 status="error",
                 ended_at=utc_now_iso(),
-                message=f"No se pudo iniciar AUTO en la barredora: {result.detail}",
+                message=f"No se pudo iniciar {meta['task']} en la barredora: {result.detail}",
             )
-            raise AdapterError(f"No se pudo iniciar la limpieza AUTO: {result.detail}")
+            raise AdapterError(f"No se pudo iniciar {meta['task'].lower()}: {result.detail}")
         engine = AutoGuardMission(
             mission_id=mission_id,
             zones=zones_copy,
@@ -1367,15 +1370,18 @@ class Controller:
             source=source,
             started_mono=now_mono,
             started_at=started_at,
+            mode=mode,
         )
         with self._lock:
             self._mission = engine
             self._preview_route = None
+        duration_min = float(getattr(settings, meta["duration_setting"]))
         log.info(
-            "Misión #%s iniciada (%s): AUTO supervisado, %s s de duración, %s zonas de evitar.",
+            "Misión #%s iniciada (%s): %s, %s s de duración, %s zonas de evitar.",
             mission_id,
             source,
-            int(settings.auto_clean_duration_min * 60),
+            meta["task"],
+            int(duration_min * 60),
             engine.avoid_count,
         )
         return engine.snapshot(now_mono)
@@ -1401,7 +1407,7 @@ class Controller:
         try:
             return mission.resume(pose_available=pose_available)
         except ValueError as exc:
-            if "No se pudo reanudar AUTO" in str(exc):
+            if "No se pudo reanudar" in str(exc):
                 raise AdapterError(str(exc)) from exc
             raise ConflictError(str(exc)) from exc
 
@@ -1413,7 +1419,7 @@ class Controller:
         changed = mission.abort(message, source="user_abort")
         snap = mission.snapshot()
         if changed:
-            log.info("Misión #%s cancelada por el usuario.", mission.id)
+            log.info("Misión #%s cancelada por el usuario; enviando volver a la base.", mission.id)
         return {"aborted": bool(changed), "mission": snap}
 
     def emergency_stop(self) -> dict[str, Any]:

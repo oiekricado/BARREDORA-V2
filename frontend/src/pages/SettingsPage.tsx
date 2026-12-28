@@ -12,6 +12,7 @@ import {
   Download,
   Info,
   Loader2,
+  MapPin,
   Moon,
   Radio,
   Route as RouteIcon,
@@ -851,7 +852,7 @@ export function SettingsPage() {
 
         <div className="field-block">
           <span className="field-label">Estrategia de limpieza</span>
-          <div className="option-cards two">
+          <div className="option-cards three">
             <button
               type="button"
               className={cx("option-card", form.cleaning_mode === "auto_guard" && "selected")}
@@ -864,6 +865,20 @@ export function SettingsPage() {
               <span>
                 La barredora limpia con su función AUTO. La app solo envía izquierda/derecha/atrás cuando se acerca a
                 una zona de evitar y, al terminar el tiempo, envía volver a la base.
+              </span>
+            </button>
+            <button
+              type="button"
+              className={cx("option-card", form.cleaning_mode === "spot" && "selected")}
+              onClick={() => update("cleaning_mode", "spot")}
+            >
+              <span className="option-icon">
+                <MapPin size={20} />
+              </span>
+              <strong>Limpieza por punto (PIN)</strong>
+              <span>
+                La barredora limpia con su función Punto. La app vigila las zonas de evitar durante el tiempo
+                configurado y al terminar la envía a la base.
               </span>
             </button>
             <button
@@ -884,24 +899,30 @@ export function SettingsPage() {
         </div>
 
         <div className="field-grid three">
-          {form.cleaning_mode === "auto_guard" ? (
+          {form.cleaning_mode !== "route" ? (
             <>
               <div className="form-field">
-                <label className="field-label" htmlFor="auto-duration">
-                  Duración de AUTO (min)
+                <label className="field-label" htmlFor="direct-duration">
+                  Duración de {form.cleaning_mode === "spot" ? "Punto" : "AUTO"} (min)
                 </label>
                 <input
-                  id="auto-duration"
+                  id="direct-duration"
                   className="input"
                   type="number"
                   min={1}
                   max={240}
                   step={1}
-                  value={form.auto_clean_duration_min}
-                  onChange={(event) => updateNumber("auto_clean_duration_min", event.target.value)}
+                  value={form.cleaning_mode === "spot" ? form.spot_clean_duration_min : form.auto_clean_duration_min}
+                  onChange={(event) =>
+                    updateNumber(
+                      form.cleaning_mode === "spot" ? "spot_clean_duration_min" : "auto_clean_duration_min",
+                      event.target.value,
+                    )
+                  }
                 />
                 <span className="field-help">
-                  Tiempo de limpieza AUTO antes de completar la misión y enviar «Volver a la base».
+                  Tiempo de limpieza {form.cleaning_mode === "spot" ? "por punto (PIN)" : "AUTO"} antes de completar la
+                  misión y enviar «Volver a la base».
                 </span>
               </div>
               <div className="form-field">
@@ -948,7 +969,7 @@ export function SettingsPage() {
             </label>
             <input id="robot-radius" className="input" type="number" min={0.05} max={0.8} step={0.01} value={form.robot_radius_m} onChange={(event) => updateNumber("robot_radius_m", event.target.value)} />
             <span className="field-help">
-              {form.cleaning_mode === "auto_guard"
+              {form.cleaning_mode !== "route"
                 ? "Se suma a los márgenes para decidir cuándo intervenir cerca de una zona de evitar."
                 : "Se usa para rodear las zonas de evitar. Ej.: 0.16 m para una barredora de 32 cm."}
             </span>
@@ -1001,13 +1022,14 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {form.cleaning_mode === "auto_guard" && (
+        {form.cleaning_mode !== "route" && (
           <div className="inline-alert info compact">
             <Info size={16} />
             <span>
-              <strong>AUTO supervisado:</strong> las escenas de avanzar/retroceder/girar solo se usan como guardia de las
-              zonas de evitar (y para el control manual). La limpieza la hace la función AUTO de la barredora. Las flechas
-              del mando deben responder mientras la barredora está en AUTO; pruébalo primero con supervisión.
+              <strong>{form.cleaning_mode === "spot" ? "Limpieza por punto:" : "AUTO supervisado:"}</strong> las escenas
+              de avanzar/retroceder/girar solo se usan como guardia de las zonas de evitar (y para el control manual). La
+              limpieza la hace la función {form.cleaning_mode === "spot" ? "Punto (PIN)" : "AUTO"} de la barredora. Las
+              flechas del mando deben responder mientras la barredora está limpiando; pruébalo primero con supervisión.
             </span>
           </div>
         )}
@@ -1019,7 +1041,9 @@ export function SettingsPage() {
               <small>
                 {form.cleaning_mode === "auto_guard"
                   ? "Al agotarse el tiempo de AUTO se envía la escena «Volver a la base»."
-                  : "Al completar todas las franjas se envía el comando «Volver a la base»."}
+                  : form.cleaning_mode === "spot"
+                    ? "Al agotarse el tiempo de Punto se envía la escena «Volver a la base»."
+                    : "Al completar todas las franjas se envía el comando «Volver a la base»."}
               </small>
             </span>
             <span className="switch">

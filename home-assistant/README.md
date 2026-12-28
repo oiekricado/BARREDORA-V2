@@ -46,8 +46,9 @@ llamarlas **directamente** (recomendado, sin scripts) o a través de los scripts
 1. Barredora despierta, en pausa/reposo y visible por la cámara.
 2. Pulsa **Avanzar**, **Izquierda** y **Derecha**: deben moverse/girar en el sentido correcto.
 3. Pulsa **Volver a la base**.
-4. Comprueba **AUTO**, **Punto** y **Borde** (si ALREDEDOR no es la limpieza de borde, cambia solo
-   la acción `edge`; las misiones no usan `auto`, `spot` ni `edge`).
+4. Comprueba **AUTO**, **Punto** y **Borde**. Las misiones usan `auto` (AUTO supervisado), `spot`
+   (Limpieza por punto) y `dock`; `edge` solo se usa desde el control manual (si ALREDEDOR no es
+   la limpieza de borde, cambia solo la acción `edge`).
 5. Lanza una misión pequeña con supervisión y la **Parada de emergencia** a mano.
 
 ## Nota sobre PAUSA/REANUDAR
@@ -57,5 +58,8 @@ Por eso la app no puede saber si enviar `pause` la detendrá o la reanudará. Du
 pruebas:
 
 - Deja **«Enviar pausa antes de cada misión» desactivado** y pausa la barredora manualmente.
-- Si la misión se cancela o se pierde el marcador, la app enviará `pause`; comprueba que la barredora
-  queda detenida. Si se reanudara, usa el botón físico o el mando original como parada de seguridad.
+- Si se pierde el marcador o pulsas la parada de emergencia, la app envía `pause`; comprueba que la
+  barredora queda detenida. Si se reanudara, usa el botón físico o el mando original como parada de
+  seguridad.
+- Al pulsar **Cancelar y volver a la base**, la app envía `dock` (`scene.barredora_home`) para que la
+  barredora regrese al cargador en lugar de quedarse pausada.

@@ -195,6 +195,17 @@ def test_mission_pause_abort_and_emergency_commands(tmp_path: Path):
     db.close()
 
 
+def test_mission_user_cancel_sends_dock_instead_of_pause(tmp_path: Path):
+    engine, gateway, adapter, clock, db, _mission_id = build_engine(tmp_path)
+    tick(engine, gateway, clock, Pose(1.0, 1.0, 0.0), 100.1)
+    assert engine.abort("Misión cancelada", source="user_abort", now_mono=100.5) is True
+    snap = engine.snapshot(100.6)
+    assert snap["state"] == "aborted" and snap["dock_status"] == "sent"
+    assert adapter.calls[-1] == "dock"
+    assert "base" in snap["message"].lower()
+    db.close()
+
+
 def test_mission_without_auto_dock_does_not_send_dock(tmp_path: Path):
     settings = Settings(auto_dock_on_complete=False, pause_before_mission=False)
     engine, gateway, adapter, clock, db, _mission_id = build_engine(tmp_path, settings=settings)

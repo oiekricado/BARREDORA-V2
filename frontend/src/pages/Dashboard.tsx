@@ -33,7 +33,9 @@ function StatCards() {
   const { state, settings } = useApp();
   const mission = state.mission;
   const route = state.route;
-  const autoStrategy = mission ? mission.mode === "auto_guard" : settings.cleaning_mode === "auto_guard";
+  const activeMode = mission ? mission.mode : settings.cleaning_mode;
+  const directStrategy = activeMode !== "route";
+  const strategyLabel = activeMode === "spot" ? "Punto" : "AUTO";
 
   const stateTone = !mission
     ? "neutral"
@@ -45,18 +47,18 @@ function StatCards() {
           ? "green"
           : "red";
   const stateSub = !mission
-    ? autoStrategy
-      ? "Lista para iniciar AUTO"
+    ? directStrategy
+      ? `Lista para iniciar ${strategyLabel}`
       : "Lista para una nueva ruta"
     : mission.active
       ? mission.state === "paused"
         ? mission.pause_reason === "marker_lost"
           ? "Esperando el marcador ArUco"
           : "Pausada por el usuario"
-        : autoStrategy
+        : directStrategy
           ? mission.avoid_zones_total
             ? `Vigilando ${mission.avoid_zones_total} zona${mission.avoid_zones_total === 1 ? "" : "s"} de evitar`
-            : "AUTO sin zonas de evitar"
+            : `${strategyLabel} sin zonas de evitar`
           : mission.zones.map((z) => z.name).join(" + ") || "En curso"
       : mission.message;
 
@@ -90,7 +92,7 @@ function StatCards() {
         <span className="stat-sub">{stateSub}</span>
       </div>
 
-      {autoStrategy ? (
+      {directStrategy ? (
         <div className="stat-card tone-blue">
           <div className="stat-head">
             <span className="stat-icon">
@@ -128,13 +130,13 @@ function StatCards() {
         </div>
       )}
 
-      {autoStrategy ? (
+      {directStrategy ? (
         <div className="stat-card tone-blue">
           <div className="stat-head">
             <span className="stat-icon">
               <RouteIcon size={18} />
             </span>
-            <span>Tiempo AUTO</span>
+            <span>Tiempo {strategyLabel}</span>
           </div>
           <strong className="stat-value stat-value-sm">
             {mission && mission.duration_s ? `${fmtDuration(mission.elapsed_s)} / ${fmtDuration(mission.duration_s)}` : "—"}
@@ -142,7 +144,13 @@ function StatCards() {
           <span className="stat-sub">
             {mission
               ? `Duración programada · ${fmtNumber(mission.distance_travelled_m)} m recorridos`
-              : `${fmtDuration(Number(settings.auto_clean_duration_min) * 60)} programados`}
+              : `${fmtDuration(
+                  Number(
+                    settings.cleaning_mode === "spot"
+                      ? settings.spot_clean_duration_min
+                      : settings.auto_clean_duration_min,
+                  ) * 60,
+                )} programados`}
           </span>
         </div>
       ) : (

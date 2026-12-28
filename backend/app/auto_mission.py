@@ -1,9 +1,9 @@
-"""Misión AUTO supervisada.
+"""Misiones directas supervisadas: AUTO y Punto.
 
-La barredora limpia con su propia función AUTO (escena `auto`). La app solo
-interviene con las escenas direccionales (girar/retroceder) cuando la pose ArUco
-indica que se acerca a una zona de evitar. Al agotarse el tiempo configurado se
-envía la orden de volver a la base (si está activada).
+La barredora limpia con su propia función nativa (escena `auto` o `spot`). La
+app solo interviene con las escenas direccionales (girar/retroceder) cuando la
+pose ArUco indica que se acerca a una zona de evitar. Al agotarse el tiempo
+configurado se envía la orden de volver a la base (si está activada).
 """
 
 from __future__ import annotations
@@ -26,6 +26,23 @@ log = logging.getLogger(__name__)
 
 TERMINAL_STATES = ("completed", "aborted", "error")
 
+# Estrategias que delegan la limpieza a una función nativa de la barredora y
+# solo usan las flechas como guardia de zonas de evitar.
+DIRECT_MODES: dict[str, dict[str, str]] = {
+    "auto_guard": {
+        "action": "auto",
+        "label": "AUTO",
+        "task": "Limpieza AUTO",
+        "duration_setting": "auto_clean_duration_min",
+    },
+    "spot": {
+        "action": "spot",
+        "label": "Punto",
+        "task": "Limpieza por punto",
+        "duration_setting": "spot_clean_duration_min",
+    },
+}
+
 
 class AutoGuardMission:
     def __init__(
@@ -40,9 +57,17 @@ class AutoGuardMission:
         source: str = "web",
         started_mono: float | None = None,
         started_at: str | None = None,
+        mode: str = "auto_guard",
     ) -> None:
+        if mode not in DIRECT_MODES:
+            raise ValueError(f"Estrategia de misión directa desconocida: {mode!r}")
         self.id = int(mission_id)
         self.route: dict[str, Any] | None = None
+        self.mode = mode
+        meta = DIRECT_MODES[mode]
+        self._action = meta["action"]
+        self._label = meta["label"]
+        self._task = meta["task"]
         self.settings = settings
         self.gateway = gateway
         self.db = db
@@ -81,11 +106,12 @@ class AutoGuardMission:
         self._buffer_base = r + avoid_margin
         self._trigger = self._buffer_base + guard_margin
         self._danger = r + max(0.03, avoid_margin * 0.5)
-        self._duration_s = max(1.0, float(settings.auto_clean_duration_min) * 60.0)
+        duration_min = float(getattr(settings, meta["duration_setting"]))
+        self._duration_s = max(1.0, duration_min * 60.0)
         self._base_message = (
-            "Limpieza AUTO en curso; vigilando zonas de evitar."
+            f"{self._task} en curso; vigilando zonas de evitar."
             if self._avoid
-            else "Limpieza AUTO en curso."
+            else f"{self._task} en curso."
         )
 
         self._lock = threading.RLock()
@@ -150,7 +176,7 @@ class AutoGuardMission:
                 eta_s = None
             return {
                 "id": self.id,
-                "mode": "auto_guard",
+                "mode": self.mode,
                 "state": state,
                 "active": state in ("running", "paused"),
                 "pause_reason": self._pause_reason,
@@ -221,18 +247,18 @@ class AutoGuardMission:
             should_dock = bool(self.settings.auto_dock_on_complete)
             self._dock_status = "sending" if should_dock else "not_requested"
             if not should_dock:
-                self._message = "Limpieza AUTO completada."
+                self._message = f"{self._task} completada."
                 return
-            self._message = "Limpieza AUTO completada. Enviando orden de regreso a la base…"
+            self._message = f"{self._task} completada. Enviando orden de regreso a la base…"
         result = self.gateway.send("dock", source="mission", force=True)
         with self._lock:
             if result.ok:
                 self._dock_status = "sent"
-                self._message = "Limpieza AUTO completada. Regresando a la base."
+                self._message = f"{self._task} completada. Regresando a la base."
             else:
                 self._dock_status = "error"
                 self._message = (
-                    f"Limpieza AUTO completada, pero no se pudo enviar «Volver a la base»: {result.detail}"
+                    f"{self._task} completada, pero no se pudo enviar «Volver a la base»: {result.detail}"
                 )
                 self._last_error = result.detail
 
@@ -250,7 +276,7 @@ class AutoGuardMission:
             self._active_accum = self._elapsed_locked(now_mono)
             self._state = "paused"
             self._pause_reason = reason
-            self._message = message or "Limpieza AUTO en pausa."
+            self._message = message or f"{self._task} en pausa."
             self._prev_pose = None
             self._prev_avoid_dist = {}
         result = self.gateway.send("pause", source="safety", force=True)
@@ -266,7 +292,7 @@ class AutoGuardMission:
             self._active_accum = self._elapsed_locked(now_mono)
             self._state = "paused"
             self._pause_reason = "marker_lost"
-            self._message = "Marcador ArUco perdido: AUTO en pausa por seguridad."
+            self._message = f"Marcador ArUco perdido: {self._label} en pausa por seguridad."
             self._prev_pose = None
             self._prev_avoid_dist = {}
         result = self.gateway.send("pause", source="safety", force=True)
@@ -286,12 +312,12 @@ class AutoGuardMission:
             self._last_pose_mono = now_mono
             self._last_error = None
 
-        # Para reanudar AUTO se vuelve a activar la función AUTO de la barredora.
-        result = self.gateway.send("auto", source="mission", force=True)
+        # Para reanudar se vuelve a activar la función nativa de la barredora.
+        result = self.gateway.send(self._action, source="mission", force=True)
         if not result.ok:
             with self._lock:
                 self._last_error = result.detail
-            raise ValueError(f"No se pudo reanudar AUTO en la barredora: {result.detail}")
+            raise ValueError(f"No se pudo reanudar {self._label} en la barredora: {result.detail}")
 
         with self._lock:
             if self._state != "paused":
@@ -310,14 +336,33 @@ class AutoGuardMission:
         now_mono: float | None = None,
     ) -> bool:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)
+        cancel_dock = source == "user_abort"
+        base_message = message.rstrip().rstrip(".")
         with self._lock:
             if self._state in TERMINAL_STATES:
                 return False
-            self._finish_locked("aborted", message, now_mono)
+            if cancel_dock:
+                self._dock_status = "sending"
+                self._finish_locked("aborted", f"{base_message}. Regresando a la base.", now_mono)
+            else:
+                self._finish_locked("aborted", message, now_mono)
         self._flush_db()
-        result = self.gateway.send("pause", source=source, force=True)
+        # Cancelar una limpieza manda la barredora a la base. La parada de
+        # emergencia y el apagado del servidor mantienen la pausa de seguridad.
+        action = "dock" if cancel_dock else "pause"
+        result = self.gateway.send(action, source=source, force=True)
         with self._lock:
-            if not result.ok:
+            if cancel_dock:
+                if result.ok:
+                    self._dock_status = "sent"
+                    self._message = f"{base_message}. Regresando a la base."
+                else:
+                    self._dock_status = "error"
+                    self._last_error = result.detail
+                    self._message = (
+                        f"{base_message}, pero no se pudo enviar «Volver a la base»: {result.detail}"
+                    )
+            elif not result.ok:
                 self._last_error = result.detail
         return True
 
@@ -382,7 +427,7 @@ class AutoGuardMission:
             self._prev_pose = pose
 
             if self._elapsed_locked(now_mono) >= self._duration_s:
-                self._finish_locked("completed", "Limpieza AUTO completada", now_mono)
+                self._finish_locked("completed", f"{self._task} completada", now_mono)
                 finished_now = True
             else:
                 # Evaluamos siempre para mantener actualizadas las distancias;
@@ -407,6 +452,6 @@ class AutoGuardMission:
                     self._last_action = action
                     self._last_error = None
                     label = IR_ACTION_LABELS.get(action, action).lower()
-                    self._message = f"AUTO en curso · {label} por zona de evitar «{zone_name}»"
+                    self._message = f"{self._label} en curso · {label} por zona de evitar «{zone_name}»"
                 elif result.status != "cooldown":
                     self._last_error = result.detail

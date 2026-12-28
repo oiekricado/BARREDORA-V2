@@ -95,8 +95,9 @@ class Settings(BaseModel):
     pause_before_mission: bool = True
 
     # Estrategia de limpieza
-    cleaning_mode: Literal["route", "auto_guard"] = "route"
+    cleaning_mode: Literal["route", "auto_guard", "spot"] = "route"
     auto_clean_duration_min: float = Field(default=20.0, ge=0.05, le=240.0)
+    spot_clean_duration_min: float = Field(default=5.0, ge=0.05, le=240.0)
     guard_margin_m: float = Field(default=0.20, ge=0.02, le=0.5)
 
     # Navegación y seguridad
@@ -241,6 +242,7 @@ def initial_settings(env: EnvConfig) -> Settings:
         "COMMAND_COOLDOWN_S": ("command_cooldown_s", float),
         "CLEANING_MODE": ("cleaning_mode", str),
         "AUTO_CLEAN_DURATION_MIN": ("auto_clean_duration_min", float),
+        "SPOT_CLEAN_DURATION_MIN": ("spot_clean_duration_min", float),
         "GUARD_MARGIN_M": ("guard_margin_m", float),
         "LANE_SPACING_M": ("lane_spacing_m", float),
         "WALL_MARGIN_M": ("wall_margin_m", float),

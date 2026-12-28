@@ -35,10 +35,11 @@ class RecordingAdapter(BaseAdapter):
         self.calls.append(action)
 
 
-def make_engine(tmp_path: Path, *, auto_dock: bool = True):
+def make_engine(tmp_path: Path, *, auto_dock: bool = True, mode: str = "auto_guard"):
     settings = Settings(
-        cleaning_mode="auto_guard",
+        cleaning_mode=mode,
         auto_clean_duration_min=0.1,  # 6 s para la prueba
+        spot_clean_duration_min=0.1,
         auto_dock_on_complete=auto_dock,
         pause_before_mission=False,
         guard_margin_m=0.20,
@@ -69,6 +70,7 @@ def make_engine(tmp_path: Path, *, auto_dock: bool = True):
         source="test",
         started_mono=100.0,
         started_at="2026-01-01T10:00:00+00:00",
+        mode=mode,
     )
     return engine, gateway, adapter, clock, db, mission_id
 
@@ -143,6 +145,78 @@ def test_auto_guard_pause_resume_lost_marker_and_abort(tmp_path: Path):
     assert adapter.calls[-1] == "pause"
     assert db.list_missions(limit=1)[0]["status"] == "aborted"
     db.close()
+
+
+def test_spot_mode_uses_spot_scene_on_resume_and_docks_on_complete(tmp_path: Path):
+    engine, gateway, adapter, clock, db, _mid = make_engine(tmp_path, mode="spot")
+    snap = engine.snapshot(100.1)
+    assert snap["mode"] == "spot" and snap["duration_s"] == pytest.approx(6.0, abs=0.05)
+    assert "punto" in snap["message"].lower()
+    clock.t = 100.5
+    engine.pause(now_mono=100.5)
+    assert adapter.calls[-1] == "pause"
+    clock.t = 101.0
+    snap = engine.resume(pose_available=True, now_mono=101.0)
+    assert snap["state"] == "running" and adapter.calls[-1] == "spot"
+    clock.t = 107.2
+    engine.tick(Pose(1.0, 1.0, 0.0), 107.2)
+    snap = engine.snapshot(107.3)
+    assert snap["state"] == "completed" and snap["dock_status"] == "sent"
+    assert adapter.calls[-1] == "dock" and "punto" in snap["message"].lower()
+    db.close()
+
+
+def test_user_cancel_sends_dock_but_emergency_keeps_pause(tmp_path: Path):
+    engine, gateway, adapter, clock, db, _mid = make_engine(tmp_path)
+    clock.t = 100.4
+    assert engine.abort("Misión cancelada", source="user_abort", now_mono=100.4) is True
+    snap = engine.snapshot(100.5)
+    assert snap["state"] == "aborted" and snap["dock_status"] == "sent"
+    assert adapter.calls[-1] == "dock"
+    assert "base" in snap["message"].lower()
+    db.close()
+
+    engine2, gateway2, adapter2, clock2, db2, _mid2 = make_engine(tmp_path / "em")
+    clock2.t = 100.4
+    assert engine2.abort("Parada de emergencia", source="emergency", now_mono=100.4) is True
+    snap2 = engine2.snapshot(100.5)
+    assert snap2["state"] == "aborted" and snap2["dock_status"] is None
+    assert adapter2.calls[-1] == "pause"
+    db2.close()
+
+
+def test_controller_spot_starts_with_spot_and_completes(controller):
+    assert wait_until(lambda: controller.get_state()["tracking"]["detected"], timeout=4.0)
+    controller.update_settings(
+        {
+            **fast_sim_settings(),
+            "cleaning_mode": "spot",
+            "spot_clean_duration_min": 0.1,
+            "guard_margin_m": 0.20,
+            "auto_dock_on_complete": True,
+        }
+    )
+    assert wait_until(lambda: controller.get_state()["tracking"]["detected"], timeout=4.0)
+    with pytest.raises(ValueError, match="punto"):
+        controller.plan_route(["sala"])
+
+    mission = controller.start_mission([], source="web")
+    assert mission["mode"] == "spot" and mission["state"] == "running"
+    assert mission["duration_s"] == pytest.approx(6.0, abs=0.01)
+    st = controller.get_state()
+    assert st["route"] is None and controller.get_route_public() is None
+    assert st["command_log"][0]["action"] == "spot" and st["command_log"][0]["source"] == "mission"
+
+    assert wait_until(lambda: controller.get_state()["mission"]["state"] == "completed", timeout=12.0, interval=0.1)
+    st = controller.get_state()
+    mission_snap = st["mission"]
+    assert mission_snap is not None and mission_snap["mode"] == "spot"
+    assert mission_snap["dock_status"] == "sent"
+    log = st["command_log"]
+    mission_entries = [e for e in log if e["source"] in ("mission", "guard")]
+    assert any(e["action"] == "spot" and e["source"] == "mission" for e in mission_entries)
+    assert any(e["action"] == "dock" and e["source"] == "mission" for e in mission_entries)
+    assert not any(e["action"] == "forward" for e in mission_entries)
 
 
 def test_controller_auto_guard_starts_with_auto_and_never_sends_forward(controller):

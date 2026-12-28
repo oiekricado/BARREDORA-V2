@@ -126,7 +126,7 @@ export interface RouteSummary {
 
 export interface MissionState {
   id: number;
-  mode: "route" | "auto_guard";
+  mode: "route" | "auto_guard" | "spot";
   state: MissionLifecycle;
   active: boolean;
   pause_reason: string | null;
@@ -154,7 +154,7 @@ export interface MissionState {
   dock_status: string | null;
   last_action: string | null;
   last_error: string | null;
-  // Campos extra de la estrategia AUTO supervisado
+  // Campos extra de las estrategias supervisadas (AUTO y Punto)
   duration_s?: number;
   guard_interventions?: number;
   avoid_zones_total?: number;
@@ -245,8 +245,9 @@ export interface SettingsData {
   esp32_token: string;
   command_cooldown_s: number;
   pause_before_mission: boolean;
-  cleaning_mode: "route" | "auto_guard";
+  cleaning_mode: "route" | "auto_guard" | "spot";
   auto_clean_duration_min: number;
+  spot_clean_duration_min: number;
   guard_margin_m: number;
   lost_timeout_s: number;
   lane_spacing_m: number;

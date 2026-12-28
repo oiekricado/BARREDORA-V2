@@ -228,6 +228,63 @@ def test_emergency_stop_aborts_and_pause_blocks_controls(client: TestClient):
     assert client.post("/api/missions/abort").json()["aborted"] is False
 
 
+def test_cancel_mission_sends_dock_to_base(client: TestClient):
+    wait_state(client, lambda s: s["tracking"]["detected"])
+    r = client.post("/api/missions", json={"zone_ids": ["sala"]})
+    assert r.status_code == 201, r.text
+    mid = r.json()["mission"]["id"]
+    r = client.post("/api/missions/abort")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["aborted"] is True
+    mission = data["mission"]
+    assert mission["state"] == "aborted" and mission["active"] is False
+    assert mission["dock_status"] == "sent"
+    assert "base" in mission["message"].lower()
+    st = client.get("/api/state").json()
+    assert st["command_log"][0]["action"] == "dock"
+    assert st["command_log"][0]["source"] == "user_abort"
+    history = client.get("/api/history").json()
+    assert history["items"][0]["id"] == mid and history["items"][0]["status"] == "aborted"
+
+
+def test_spot_cleaning_mode_starts_with_spot_and_docks(client: TestClient):
+    wait_state(client, lambda s: s["tracking"]["detected"])
+    r = client.put(
+        "/api/settings",
+        json={
+            **fast_sim_settings(),
+            "cleaning_mode": "spot",
+            "spot_clean_duration_min": 0.1,
+            "auto_dock_on_complete": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["spot_clean_duration_min"] == 0.1
+    wait_state(client, lambda s: s["tracking"]["detected"] and not s["reconfiguring"])
+    assert client.post("/api/route/plan", json={"zone_ids": ["sala"]}).status_code == 422
+    r = client.post("/api/missions", json={"zone_ids": []})
+    assert r.status_code == 201, r.text
+    mission = r.json()["mission"]
+    assert mission["mode"] == "spot" and mission["state"] == "running"
+    assert r.json()["route"] is None
+    st = client.get("/api/state").json()
+    assert st["command_log"][0]["action"] == "spot"
+
+    deadline = time.monotonic() + 15.0
+    final = None
+    while time.monotonic() < deadline:
+        final = client.get("/api/state").json()["mission"]
+        if final["state"] == "completed":
+            break
+        time.sleep(0.1)
+    assert final is not None and final["state"] == "completed", final
+    assert final["dock_status"] == "sent"
+    log = client.get("/api/state").json()["command_log"]
+    actions = [e["action"] for e in log if e["source"] in ("mission", "guard")]
+    assert "spot" in actions and "dock" in actions and "forward" not in actions
+
+
 def test_calibration_validation_and_update(client: TestClient):
     wait_state(client, lambda s: s["tracking"]["detected"])
     bad = client.put(

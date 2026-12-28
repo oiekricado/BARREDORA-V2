@@ -293,16 +293,37 @@ class MissionEngine:
             return self.snapshot(now_mono)
 
     def abort(self, message: str = "Misión cancelada", *, source: str = "user_abort", now_mono: float | None = None) -> bool:
-        """Detiene la misión. Devuelve True si realmente estaba activa."""
+        """Detiene la misión. Devuelve True si realmente estaba activa.
+
+        Si el usuario cancela la limpieza se envía «Volver a la base»; la parada
+        de emergencia y el apagado mantienen la pausa de seguridad.
+        """
         now_mono = time.monotonic() if now_mono is None else float(now_mono)
+        cancel_dock = source == "user_abort"
+        base_message = message.rstrip().rstrip(".")
         with self._lock:
             if self._state in TERMINAL_STATES:
                 return False
-            self._finish_locked("aborted", message, now_mono)
+            if cancel_dock:
+                self._dock_status = "sending"
+                self._finish_locked("aborted", f"{base_message}. Regresando a la base.", now_mono)
+            else:
+                self._finish_locked("aborted", message, now_mono)
         self._flush_db()
-        result = self.gateway.send("pause", source=source, force=True)
+        action = "dock" if cancel_dock else "pause"
+        result = self.gateway.send(action, source=source, force=True)
         with self._lock:
-            if not result.ok:
+            if cancel_dock:
+                if result.ok:
+                    self._dock_status = "sent"
+                    self._message = f"{base_message}. Regresando a la base."
+                else:
+                    self._dock_status = "error"
+                    self._last_error = result.detail
+                    self._message = (
+                        f"{base_message}, pero no se pudo enviar «Volver a la base»: {result.detail}"
+                    )
+            elif not result.ok:
                 self._last_error = result.detail
         return True
 

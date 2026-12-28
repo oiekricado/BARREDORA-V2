@@ -41,11 +41,12 @@ puente ESP32 local).
   (*boustrophedon*) orientadas según el eje más largo, las recorta contra obstáculos y conecta todo
   con A* sobre una rejilla de ocupación. El resultado es una ruta con estadísticas de distancia,
   superficie, franjas y tiempo estimado.
-- **Estrategia AUTO supervisado** (predeterminada en Docker/Coolify): la barredora limpia con su
-  propia función **AUTO**; la app solo usa las escenas direccionales (girar/retroceder) como
+- **Estrategias supervisadas AUTO y Punto (PIN)**: la barredora limpia con su propia función
+  (**AUTO** o **Punto**); la app solo usa las escenas direccionales (girar/retroceder) como
   guardia cuando la barredora se acerca a una **zona de evitar**, y al terminar el tiempo
   configurado envía volver a la base. La estrategia «Ruta por zonas» sigue disponible en
-  Configuración.
+  Configuración. **Cancelar misión** envía la barredora a la base; la **parada de emergencia**
+  mantiene la pausa de seguridad.
 - **Control en lazo cerrado con visión**: durante la misión la app compara la pose ArUco con el
   siguiente punto de la ruta y decide girar a izquierda/derecha o avanzar. Si el marcador se pierde
   más de un tiempo configurable, **pausa la misión y envía Play/Pausa**.
@@ -157,7 +158,7 @@ consumes solo la API o el stream MJPEG sin el panel web, la hibernación se acti
 tras la inactividad; desactívala (`POWER_SAVE_ENABLED=false` o desde Configuración) o sondea
 `/api/state` periódicamente si necesitas la cámara siempre encendida.
 
-### Estrategias de limpieza: AUTO supervisado vs. Ruta por zonas
+### Estrategias de limpieza: AUTO supervisado, Punto y Ruta por zonas
 
 En **Configuración → Limpieza, navegación y seguridad → Estrategia de limpieza** eliges entre dos
 formas de trabajar. En Docker/Coolify el valor inicial es `auto_guard`; en ejecución local sin
@@ -175,11 +176,17 @@ su propia función AUTO y usar las flechas solo como protección:
    `backward`. Estos comandos salen con origen **«Guardia»** en la actividad reciente. El margen
    se ajusta con **Margen de guardia (m)** (0.20 m por defecto).
 4. La misión termina cuando se cumple la **Duración de AUTO** (`auto_clean_duration_min`, 20 min por
-   defecto); entonces envía `dock` si «Volver a la base al terminar» está activo. También puedes
-   cancelar antes con **Cancelar misión** o la parada de emergencia.
-5. **Pausar** detiene la barredora (envía `pause`) y **Reanudar** vuelve a enviar `auto`. Si se
+   defecto); entonces envía `dock` si «Volver a la base al terminar» está activo.
+5. **Cancelar y volver a la base** (botón de cancelar misión) envía `dock` en lugar de pausar. La
+   **parada de emergencia** sigue enviando `pause` para detener la barredora en el sitio.
+6. **Pausar** detiene la barredora (envía `pause`) y **Reanudar** vuelve a enviar `auto`. Si se
    pierde el marcador más de `lost_timeout_s`, se pausa por seguridad y se envía `pause`.
-6. El historial guarda modo, duración, recorrido, intervenciones de guardia y zonas de evitar.
+7. El historial guarda modo, duración, recorrido, intervenciones de guardia y zonas de evitar.
+
+**Limpieza por punto (`cleaning_mode=spot`)** — misma lógica supervisada, pero la barredora limpia
+con su función **Punto (PIN)** (escena `spot`). Al iniciar/reanudar se envía `spot`; la guardia de
+zonas de evitar, la pausa por marcador perdido y el regreso a la base funcionan igual. La duración
+se ajusta con **Duración de Punto** (`spot_clean_duration_min`, 5 min por defecto).
 
 > Importante: esta estrategia necesita que las flechas del mando (o las escenas equivalentes)
 > **tengan efecto mientras la barredora está en modo AUTO**. En algunos robots las flechas solo
@@ -193,10 +200,10 @@ su propia función AUTO y usar las flechas solo como protección:
 seleccionadas y rodeando las de evitar. Es la estrategia que usan las pruebas de ruta y el
 planificador descrito arriba.
 
-En el panel, la tarjeta de misión y las estadísticas cambian según la estrategia: con AUTO
-supervisado verás **Guardia** (intervenciones), **Tiempo AUTO** y **Zonas de evitar** en lugar de
-cobertura y franjas. En **Zonas y rutas** no se calcula vista previa de ruta cuando está activo
-AUTO supervisado.
+En el panel, la tarjeta de misión y las estadísticas cambian según la estrategia: con AUTO o Punto
+supervisado verás **Guardia** (intervenciones), **Tiempo AUTO/Punto** y **Zonas de evitar** en
+lugar de cobertura y franjas. En **Zonas y rutas** no se calcula vista previa de ruta cuando está
+activo AUTO o Punto.
 
 ## El control remoto y sus funciones
 
@@ -288,7 +295,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 42 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
+cd backend && pytest -q          # 48 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO/Punto, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -378,8 +385,9 @@ git push -u origin main
   1. Elige las zonas de limpieza con los chips (por defecto se seleccionan todas).
   2. La app calcula automáticamente la vista previa de ruta; el botón de recargar la recalcula.
   3. Pulsa **Iniciar limpieza**. La barredora debe estar visible por la cámara y el control IR listo.
-  4. Durante la misión: **Pausar** / **Reanudar** / **Cancelar misión**, barra de progreso,
-     cobertura, franjas completadas, tiempo transcurrido y ETA.
+  4. Durante la misión: **Pausar** / **Reanudar** / **Cancelar y volver a la base**, barra de
+     progreso, cobertura/franjas (ruta) o guardia/tiempo (AUTO y Punto). Cancelar envía la barredora
+     a la base; la parada de emergencia la detiene en el sitio.
   5. Al terminar se muestra el resumen y, si está activado, se envía la orden de volver a la base.
 - **Control manual**: D-pad (avanzar, retroceder, girar), Play/Pausa, AUTO, Punto, Borde y Volver a
   la base. Se bloquea mientras hay una misión activa. Si un botón no hace lo esperado, revisa el
@@ -460,8 +468,8 @@ pueden solaparse con todo.
    posición y la orientación tienen sentido. Si la flecha de rumbo no coincide con el frente real,
    ajusta «Ajuste de orientación» (grados) y guarda.
 6. Define tus zonas reales en **Zonas y rutas** (las zonas de ejemplo solo sirven para la simulación).
-   Con **AUTO supervisado** las zonas de limpieza no generan ruta; las importantes son las **zonas de
-   evitar**, que la app vigila durante la limpieza AUTO.
+   Con **AUTO supervisado** o **Punto** las zonas de limpieza no generan ruta; las importantes son
+   las **zonas de evitar**, que la app vigila durante la limpieza.
 
 Consejos para que el marcador se detecte cuando la barredora está lejos:
 
@@ -584,8 +592,8 @@ Variables de entorno del servidor (ver `.env.example`):
 | `CAMERA_SOURCE`, `CAMERA_FPS` | `sim`, `8` | Valores iniciales de cámara (primer arranque). |
 | `IR_BACKEND`, `HA_URL`, `HA_TOKEN`, `ESP32_URL`, `ESP32_TOKEN` | `sim`, vacíos | Valores iniciales de control IR. |
 | `HA_COMMANDS_JSON` | mapa de scripts | Mapa de comandos inicial en una línea JSON. |
-| `CLEANING_MODE` | `auto_guard` en Docker; `route` en código | Estrategia inicial: `auto_guard` (AUTO + guardia de zonas de evitar) o `route` (ruta por franjas). |
-| `AUTO_CLEAN_DURATION_MIN`, `GUARD_MARGIN_M` | `20`, `0.20` | Duración inicial de AUTO y margen de guardia (m) alrededor de zonas de evitar. |
+| `CLEANING_MODE` | `auto_guard` en Docker; `route` en código | Estrategia inicial: `auto_guard` (AUTO + guardia de zonas de evitar), `spot` (limpieza por punto/PIN) o `route` (ruta por franjas). |
+| `AUTO_CLEAN_DURATION_MIN`, `SPOT_CLEAN_DURATION_MIN`, `GUARD_MARGIN_M` | `20`, `5`, `0.20` | Duración inicial de AUTO y de Punto (min) y margen de guardia (m) alrededor de zonas de evitar. |
 | `POWER_SAVE_ENABLED` | `true` | Hibernar cámara/detector sin actividad. |
 | `IDLE_SLEEP_AFTER_S` | `30` | Segundos sin actividad antes de hibernar. |
 | `SCHEDULE_PREWAKE_S` | `25` | Anticipación con la que despierta antes de un horario. |
@@ -640,7 +648,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 42 pruebas pytest
+│   ├── tests/               # 48 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/
