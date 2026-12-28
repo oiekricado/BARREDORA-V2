@@ -80,7 +80,7 @@ class Settings(BaseModel):
     # ArUco
     marker_id: int = Field(default=0, ge=0, le=49)
     marker_offset_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
-    marker_min_px: float = Field(default=12.0, ge=5.0, le=300.0)
+    marker_min_px: float = Field(default=10.0, ge=5.0, le=300.0)
     smoothing_alpha: float = Field(default=0.55, gt=0.0, le=1.0)
 
     # Control IR

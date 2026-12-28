@@ -105,12 +105,46 @@ def test_tracker_ignores_other_marker_ids_and_lost_frames():
     assert res.detected is False and res.pose is None
 
     blank = np.full((540, 960, 3), 240, dtype=np.uint8)
-    tracker0 = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=10, reset_after_seconds=0.2)
+    tracker0 = ArucoTracker(
+        marker_id=0, smoothing_alpha=1.0, min_marker_px=10, reset_after_seconds=0.2, hold_seconds=0.0
+    )
     assert tracker0.detect(sim.render(now), cal, now).detected
     stale = tracker0.detect(blank, cal, now + 0.1)
     assert stale.detected is False and stale.pose is not None
     gone = tracker0.detect(blank, cal, now + 0.4)
     assert gone.detected is False and gone.pose is None
+
+
+def test_tracker_holds_pose_briefly_to_avoid_flicker():
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    blank = np.full((540, 960, 3), 240, dtype=np.uint8)
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=10, hold_seconds=0.6)
+    now = time.monotonic()
+    first = tracker.detect(sim.render(now), cal, now)
+    assert first.detected and first.pose is not None
+    # Un fallo aislado mantiene "detectado" con la última pose (sin parpadeo).
+    held = tracker.detect(blank, cal, now + 0.2)
+    assert held.detected is True and held.method == "hold"
+    assert held.pose is not None and first.pose is not None
+    assert (held.pose.x, held.pose.y, held.pose.yaw_deg) == pytest.approx(
+        (first.pose.x, first.pose.y, first.pose.yaw_deg)
+    )
+    assert held.age_s == pytest.approx(0.2, abs=0.05)
+    # Pasado el margen de gracia ya se informa como pérdida real.
+    lost = tracker.detect(blank, cal, now + 0.7)
+    assert lost.detected is False and lost.pose is not None
+
+
+def test_tracker_min_px_hysteresis_after_recent_detection():
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=12)
+    now = time.monotonic()
+    assert tracker._effective_min_px(now) == pytest.approx(12.0)
+    assert tracker.detect(sim.render(now), cal, now).detected
+    assert tracker._effective_min_px(now + 0.5) == pytest.approx(9.0)
+    assert tracker._effective_min_px(now + 2.0) == pytest.approx(12.0)
 
 
 def test_tracker_detects_small_distant_marker():
@@ -147,7 +181,7 @@ def test_tracker_lost_marker_avoids_full_frame_upscale(monkeypatch):
     cal = sim_calibration()
     blank = np.full((720, 1280, 3), 32, dtype=np.uint8)
     big_cal = cal.scaled_to(1280, 720)
-    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=12)
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=12, hold_seconds=0.0)
     # Nunca se ha visto el marcador: no hay ROI que buscar ni reescalado masivo.
     assert tracker.detect(blank, big_cal, time.monotonic()).detected is False
     assert calls == []
@@ -156,7 +190,7 @@ def test_tracker_lost_marker_avoids_full_frame_upscale(monkeypatch):
     assert tracker.detect(frame, big_cal, time.monotonic()).detected is True
     calls.clear()
     assert tracker.detect(blank, big_cal, time.monotonic()).detected is False
-    assert len(calls) == 1 and calls[0][0] < 720 and calls[0][1] < 1280
+    assert calls and all(shape[0] < 720 and shape[1] < 1280 for shape in calls)
 
 
 def test_marker_bitmap_is_black_and_white_square():

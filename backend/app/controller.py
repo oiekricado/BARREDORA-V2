@@ -542,6 +542,7 @@ class Controller:
                     "last_seen_mono": None,
                     "last_tick_mono": None,
                     "fps": 0.0,
+                    "method": "none",
                 }
             )
             with self._frame_cond:
@@ -649,6 +650,7 @@ class Controller:
                             "last_seen_mono": None,
                             "last_tick_mono": None,
                             "fps": 0.0,
+                            "method": "none",
                         }
                     )
                     camera = self._camera
@@ -665,6 +667,7 @@ class Controller:
             fps_target = max(2, int(self.settings.camera_fps))
             interval = 1.0 / fps_target
             frame = None
+            camera_waiting = False
             sim = self._sim
             camera = self._camera
             try:
@@ -675,11 +678,20 @@ class Controller:
                     if candidate is not None and seq != last_seq:
                         frame = candidate
                         last_seq = seq
+                    elif candidate is not None:
+                        # La cámara sigue en línea, pero el lector aún no ha
+                        # entregado un frame nuevo (su ritmo puede ser algo
+                        # menor que camera_fps). No debemos marcar el marcador
+                        # como perdido por esperar unos milisegundos.
+                        camera_waiting = True
             except Exception:
                 log.exception("Error obteniendo frame de cámara")
                 frame = None
 
             if frame is None:
+                if camera_waiting:
+                    stop_event.wait(0.01)
+                    continue
                 self._no_frame_tick()
                 stop_event.wait(0.04)
                 continue
@@ -707,6 +719,7 @@ class Controller:
             self._telemetry["pose"] = None
             self._telemetry["raw_pose"] = None
             self._telemetry["marker_px"] = None
+            self._telemetry["method"] = "none"
             fps = float(self._telemetry.get("fps") or 0.0)
             self._telemetry["fps"] = max(0.0, fps * 0.75 - 0.05)
 

@@ -25,6 +25,7 @@ export function LiveView({ state }: { state: AppState }) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const { camera, tracking, adapter, power } = state;
   const sleeping = Boolean(power?.sleeping);
+  // tracking.marker_px se muestra junto al estado para ajustar tamaño/umbral.
 
   useEffect(() => {
     setLoaded(false);
@@ -68,10 +69,14 @@ export function LiveView({ state }: { state: AppState }) {
   }, [showImage]);
 
   const pose = tracking.pose;
+  const markerPx =
+    tracking.detected && typeof tracking.marker_px === "number"
+      ? ` · ${Math.round(tracking.marker_px)} px`
+      : "";
   const markerLabel = sleeping
     ? "En reposo"
     : tracking.detected
-      ? "Detectado"
+      ? `Detectado${markerPx}`
       : pose
         ? "Señal débil"
         : camera.online

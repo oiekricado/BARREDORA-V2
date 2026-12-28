@@ -106,8 +106,10 @@ puente ESP32 local).
 
 1. **Captura**: un hilo lector mantiene siempre el último frame de la cámara (o se genera en modo
    simulación). El bucle de control procesa a los FPS configurados (6–8 fps recomendados).
-2. **Percepción**: se detecta el marcador configurado, se filtra por tamaño mínimo, se suaviza la
-   pose con EMA y se transforma a coordenadas del piso con la homografía de calibración.
+2. **Percepción**: se detecta el marcador configurado, se filtra por tamaño mínimo con histéresis y,
+   si falla un frame aislado, se mantiene la última pose hasta 0.6 s para evitar parpadeo. En caso
+   de pérdida reciente se reintenta en un ROI 2× con realce de contraste/bordes; la pose se suaviza
+   con EMA y se transforma a coordenadas del piso con la homografía de calibración.
 3. **Planificación**: el planificador recorta cada zona de limpieza por el margen interior y las
    zonas de evitar, calcula franjas paralelas al eje más largo y las une con A* y suavizado por
    línea de visión.
@@ -286,7 +288,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 39 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
+cd backend && pytest -q          # 41 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -469,9 +471,13 @@ Consejos para que el marcador se detecte cuando la barredora está lejos:
   Coolify). El marcador ocupa muchos más píxeles y, si se pierde de cerca, el detector reintenta
   a 2× en un ROI pequeño alrededor de su última posición. Comprueba el fps real en el panel; si el
   servidor no da abasto a 1080p, quédate en 1280×720 con `camera_fps=6`.
-- En Configuración → Marcador ArUco baja **Tamaño mínimo en pantalla** a **10–12 px**.
+- En Configuración → Marcador ArUco deja **Tamaño mínimo en pantalla** en **8–10 px** (10 px por
+  defecto). Si el marcador parpadea, baja a 8 px; el panel muestra el tamaño detectado (`Detectado ·
+  NN px`) para ajustar. La app también absorbe fallos aislados manteniendo la última pose 0.6 s y
+  reintenta con un ROI 2× realzado (contraste local + bordes) cuando la detección nativa falla.
 - Coloca la cámara lo más centrada y alta posible, sin recortar el recorrido de la barredora; si la
-  imagen es muy ancha o tiene distorsión, mantén la cámara centrada.
+  imagen es muy ancha o tiene distorsión, mantén la cámara centrada. Evita reflejos directos en el
+  marcador y fija bien la cámara para que no vibre.
 - Con más resolución quizá quieras bajar `camera_fps` a 5–6 para no cargar al servidor; la
   hibernación por inactividad sigue funcionando igual.
 
@@ -584,8 +590,9 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 - **Frontend**: React 18, TypeScript, Vite 5, React Router y lucide-react. CSS propio (sin framework
   de UI) con tema oscuro, responsive y PWA.
 - **Pruebas backend**: `pytest` cubre homografía/calibración, tracker ArUco sobre la cámara
-  simulada (incluido marcador pequeño/lejano), planificador (franjas, obstáculos, zonas cóncavas,
-  A*), adaptadores Home Assistant y ESP32 con transportes simulados, pasarela/cooldown, motor de
+  simulada (marcador pequeño/lejano, histéresis, retención anti-parpadeo y ROI sin reescalar el
+  frame completo), planificador (franjas, obstáculos, zonas cóncavas, A*), adaptadores Home
+  Assistant y ESP32 con transportes simulados, pasarela/cooldown, motor de
   misión por ruta (pausa por pérdida del marcador, aborto, auto-dock), **misión AUTO supervisada**
   (guardia que solo envía giros/retroceso cerca de zonas de evitar, pausa/reanudación, finalización
   con AUTO + base), ahorro de energía (hibernación, despertar por API/horario, caché JPEG), API
@@ -618,7 +625,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 39 pruebas pytest
+│   ├── tests/               # 41 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

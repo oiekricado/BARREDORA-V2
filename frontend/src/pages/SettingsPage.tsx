@@ -468,7 +468,8 @@ export function SettingsPage() {
                 onChange={(event) => updateNumber("marker_min_px", event.target.value)}
               />
               <span className="field-help">
-                Descarta detecciones demasiado lejanas o borrosas. Para marcadores lejanos usa 10–12 px.
+                Descarta detecciones demasiado lejanas o borrosas. Para marcadores lejanos o que parpadean
+                usa 8-10 px; la última pose se conserva 0.6 s para absorber fallos aislados.
               </span>
             </div>
             <div className="form-field">
