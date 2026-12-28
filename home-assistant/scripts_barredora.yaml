@@ -1,0 +1,93 @@
+# ============================================================================
+# Barredora OS · Scripts de Home Assistant que activan tus escenas de Smart Life
+# ----------------------------------------------------------------------------
+# Añade este contenido al final de /config/scripts.yaml (sin la clave "script:"
+# porque scripts.yaml ya está incluido bajo esa clave en configuration.yaml), o
+# crea cada script desde la interfaz de Home Assistant con el mismo id.
+# Después: Herramientas para desarrolladores → YAML → Recargar scripts.
+#
+# Si alguna entidad de escena se llama distinto en tu instalación, cámbiala.
+# Verifica los nombres en: Herramientas para desarrolladores → Estados
+# (filtra por "barredora").
+# ============================================================================
+
+barredora_adelante:
+  alias: "Barredora adelante"
+  icon: mdi:arrow-up-bold
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_arriba
+
+barredora_atras:
+  alias: "Barredora atrás"
+  icon: mdi:arrow-down-bold
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_abajo
+
+barredora_izquierda:
+  alias: "Barredora izquierda"
+  icon: mdi:arrow-left-bold
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_izquierda
+
+barredora_derecha:
+  alias: "Barredora derecha"
+  icon: mdi:arrow-right-bold
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_derecha
+
+barredora_pausa:
+  alias: "Barredora pausa / reanudar"
+  icon: mdi:play-pause
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_pausa_reanudar
+
+barredora_base:
+  alias: "Barredora volver a la base"
+  icon: mdi:home
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_home
+
+barredora_auto:
+  alias: "Barredora AUTO"
+  icon: mdi:robot-vacuum
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_auto
+
+barredora_punto:
+  alias: "Barredora punto (PIN)"
+  icon: mdi:map-marker
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_pin
+
+barredora_borde:
+  alias: "Barredora alrededor (borde)"
+  icon: mdi:border-outside
+  mode: single
+  sequence:
+    - action: scene.turn_on
+      target:
+        entity_id: scene.barredora_alrededor

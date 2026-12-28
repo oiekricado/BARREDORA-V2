@@ -1,0 +1,11 @@
+{
+  "forward": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_arriba" } },
+  "backward": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_abajo" } },
+  "turn_left": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_izquierda" } },
+  "turn_right": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_derecha" } },
+  "pause": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_pausa_reanudar" } },
+  "dock": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_home" } },
+  "auto": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_auto" } },
+  "spot": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_pin" } },
+  "edge": { "domain": "scene", "service": "turn_on", "data": { "entity_id": "scene.barredora_alrededor" } }
+}
