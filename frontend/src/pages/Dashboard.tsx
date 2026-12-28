@@ -11,6 +11,7 @@ import {
   Moon,
   Route as RouteIcon,
   ShieldAlert,
+  ShieldCheck,
   Target,
   XCircle,
 } from "lucide-react";
@@ -22,15 +23,17 @@ import {
   ACTION_LABELS,
   SOURCE_LABELS,
   cx,
+  fmtDuration,
   fmtNumber,
   fmtTime,
   missionStateLabel,
 } from "../utils";
 
 function StatCards() {
-  const { state } = useApp();
+  const { state, settings } = useApp();
   const mission = state.mission;
   const route = state.route;
+  const autoStrategy = mission ? mission.mode === "auto_guard" : settings.cleaning_mode === "auto_guard";
 
   const stateTone = !mission
     ? "neutral"
@@ -42,13 +45,19 @@ function StatCards() {
           ? "green"
           : "red";
   const stateSub = !mission
-    ? "Lista para una nueva ruta"
+    ? autoStrategy
+      ? "Lista para iniciar AUTO"
+      : "Lista para una nueva ruta"
     : mission.active
       ? mission.state === "paused"
         ? mission.pause_reason === "marker_lost"
           ? "Esperando el marcador ArUco"
           : "Pausada por el usuario"
-        : mission.zones.map((z) => z.name).join(" + ") || "En curso"
+        : autoStrategy
+          ? mission.avoid_zones_total
+            ? `Vigilando ${mission.avoid_zones_total} zona${mission.avoid_zones_total === 1 ? "" : "s"} de evitar`
+            : "AUTO sin zonas de evitar"
+          : mission.zones.map((z) => z.name).join(" + ") || "En curso"
       : mission.message;
 
   const coverage = mission ? mission.coverage_pct : 0;
@@ -81,33 +90,73 @@ function StatCards() {
         <span className="stat-sub">{stateSub}</span>
       </div>
 
-      <div className="stat-card tone-teal">
-        <div className="stat-head">
-          <span className="stat-icon">
-            <Target size={18} />
+      {autoStrategy ? (
+        <div className="stat-card tone-blue">
+          <div className="stat-head">
+            <span className="stat-icon">
+              <ShieldCheck size={18} />
+            </span>
+            <span>Guardia</span>
+            <span className="stat-aside">{mission?.guard_interventions ?? 0}</span>
+          </div>
+          <strong className="stat-value">{mission ? mission.guard_interventions ?? 0 : "—"}</strong>
+          <div className="mini-progress">
+            <span style={{ width: `${Math.min(100, Math.max(mission ? mission.progress_pct : 0, mission ? 2 : 0))}%` }} />
+          </div>
+          <span className="stat-sub">
+            {mission
+              ? `${mission.avoid_zones_total ?? 0} zona${(mission.avoid_zones_total ?? 0) === 1 ? "" : "s"} de evitar · progreso ${Math.round(mission.progress_pct)}%`
+              : "Solo si se acerca a una zona de evitar"}
           </span>
-          <span>Cobertura</span>
-          <span className="stat-aside">{Math.round(coverage)}%</span>
         </div>
-        <strong className="stat-value">{mission ? `${Math.round(coverage)}%` : "—"}</strong>
-        <div className="mini-progress">
-          <span style={{ width: `${Math.min(100, Math.max(coverage, mission ? 2 : 0))}%` }} />
+      ) : (
+        <div className="stat-card tone-teal">
+          <div className="stat-head">
+            <span className="stat-icon">
+              <Target size={18} />
+            </span>
+            <span>Cobertura</span>
+            <span className="stat-aside">{Math.round(coverage)}%</span>
+          </div>
+          <strong className="stat-value">{mission ? `${Math.round(coverage)}%` : "—"}</strong>
+          <div className="mini-progress">
+            <span style={{ width: `${Math.min(100, Math.max(coverage, mission ? 2 : 0))}%` }} />
+          </div>
+          <span className="stat-sub">
+            {lanesTotal > 0 ? `${lanesDone} de ${lanesTotal} franjas completadas` : "Sin franjas todavía"}
+          </span>
         </div>
-        <span className="stat-sub">
-          {lanesTotal > 0 ? `${lanesDone} de ${lanesTotal} franjas completadas` : "Sin franjas todavía"}
-        </span>
-      </div>
+      )}
 
-      <div className="stat-card tone-blue">
-        <div className="stat-head">
-          <span className="stat-icon">
-            <RouteIcon size={18} />
+      {autoStrategy ? (
+        <div className="stat-card tone-blue">
+          <div className="stat-head">
+            <span className="stat-icon">
+              <RouteIcon size={18} />
+            </span>
+            <span>Tiempo AUTO</span>
+          </div>
+          <strong className="stat-value stat-value-sm">
+            {mission && mission.duration_s ? `${fmtDuration(mission.elapsed_s)} / ${fmtDuration(mission.duration_s)}` : "—"}
+          </strong>
+          <span className="stat-sub">
+            {mission
+              ? `Duración programada · ${fmtNumber(mission.distance_travelled_m)} m recorridos`
+              : `${fmtDuration(Number(settings.auto_clean_duration_min) * 60)} programados`}
           </span>
-          <span>Ruta</span>
         </div>
-        <strong className="stat-value stat-value-sm">{distanceValue}</strong>
-        <span className="stat-sub">{distanceSub}</span>
-      </div>
+      ) : (
+        <div className="stat-card tone-blue">
+          <div className="stat-head">
+            <span className="stat-icon">
+              <RouteIcon size={18} />
+            </span>
+            <span>Ruta</span>
+          </div>
+          <strong className="stat-value stat-value-sm">{distanceValue}</strong>
+          <span className="stat-sub">{distanceSub}</span>
+        </div>
+      )}
 
       <div className={cx("stat-card", state.camera.online ? "tone-green" : "tone-red")}>
         <div className="stat-head">

@@ -14,6 +14,7 @@ import {
   Loader2,
   Moon,
   Radio,
+  Route as RouteIcon,
   Save,
   ShieldCheck,
   SlidersHorizontal,
@@ -139,6 +140,7 @@ export function SettingsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sheetNonce, setSheetNonce] = useState(0);
+  const [markerSizeCm, setMarkerSizeCm] = useState(15);
   const topRef = useRef<HTMLFormElement | null>(null);
 
   const cameraMode = cameraSourceMode(form.camera_source);
@@ -150,7 +152,7 @@ export function SettingsPage() {
   );
   const dirty = currentSnapshot !== baseline.snapshot;
   const isSim = cameraMode === "sim";
-  const markerPreviewKey = `${form.marker_id}-${sheetNonce}`;
+  const markerPreviewKey = `${form.marker_id}-${markerSizeCm}-${sheetNonce}`;
 
   useEffect(() => {
     if (location.hash === "#calibracion") {
@@ -368,7 +370,7 @@ export function SettingsPage() {
             <span className="field-help">
               {isSim
                 ? "La simulación usa siempre 960 × 540 px."
-                : "Las cámaras reales se redimensionan a la resolución configurada en el servidor (CAMERA_WIDTH × CAMERA_HEIGHT)."}
+                : "Las cámaras reales se redimensionan a CAMERA_WIDTH × CAMERA_HEIGHT. Para detectar el marcador de lejos, usa 1280 × 720 o 1920 × 1080 en las variables de Coolify y redespliega (la calibración se reescala sola)."}
             </span>
           </div>
         </div>
@@ -465,7 +467,9 @@ export function SettingsPage() {
                 value={form.marker_min_px}
                 onChange={(event) => updateNumber("marker_min_px", event.target.value)}
               />
-              <span className="field-help">Descarta detecciones demasiado lejanas o borrosas.</span>
+              <span className="field-help">
+                Descarta detecciones demasiado lejanas o borrosas. Para marcadores lejanos usa 10–12 px.
+              </span>
             </div>
             <div className="form-field">
               <label className="field-label" htmlFor="marker-alpha">
@@ -483,11 +487,34 @@ export function SettingsPage() {
               />
               <span className="field-help">Más alto = reacciona antes; más bajo = pose más estable.</span>
             </div>
+            <div className="form-field span-two">
+              <span className="field-label">Tamaño del marcador al imprimir (A4)</span>
+              <div className="size-picker" role="group" aria-label="Tamaño del marcador">
+                {[12, 15, 18].map((cm) => (
+                  <button
+                    key={cm}
+                    type="button"
+                    className={cx("day-chip", markerSizeCm === cm && "selected")}
+                    onClick={() => {
+                      setMarkerSizeCm(cm);
+                      setSheetNonce((value) => value + 1);
+                    }}
+                    aria-pressed={markerSizeCm === cm}
+                  >
+                    {cm} cm
+                  </button>
+                ))}
+              </div>
+              <span className="field-help">
+                Si la barredora se aleja y deja de detectarse, imprime el marcador más grande (15–18 cm) y/o sube la
+                resolución de la cámara a 1280×720 o 1920×1080 en Coolify. El tamaño físico no cambia las medidas.
+              </span>
+            </div>
             <div className="span-two inline-alert info compact">
               <Info size={16} />
               <span>
                 El borde superior del marcador (la flecha naranja de la hoja) debe apuntar al frente real de la
-                barredora. Imprímelo en papel mate de 10–12 cm, pégalo plano y evita brillos o dobleces.
+                barredora. Pégalo plano, en papel mate y sin brillos.
               </span>
             </div>
           </div>
@@ -495,14 +522,14 @@ export function SettingsPage() {
           <div className="marker-preview">
             <img
               key={markerPreviewKey}
-              src={markerSheetUrl(form.marker_id, markerPreviewKey)}
-              alt={`Hoja imprimible del marcador ArUco ID ${form.marker_id}`}
+              src={markerSheetUrl(form.marker_id, markerPreviewKey, markerSizeCm)}
+              alt={`Hoja imprimible del marcador ArUco ID ${form.marker_id} de ${markerSizeCm} cm`}
             />
             <div className="marker-preview-actions">
               <a
                 className="btn btn-secondary btn-sm"
-                href={markerSheetUrl(form.marker_id)}
-                download={`marcador-aruco-${form.marker_id}.png`}
+                href={markerSheetUrl(form.marker_id, undefined, markerSizeCm)}
+                download={`marcador-aruco-${form.marker_id}-${markerSizeCm}cm.png`}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -514,8 +541,8 @@ export function SettingsPage() {
               </button>
             </div>
             <p>
-              Imprime al 100 % y pega el marcador plano sobre la barredora con la flecha naranja hacia el frente. La hoja
-              incluye una barra de escala de 5 cm.
+              Imprime al 100 % sin ajustar a la página. La hoja incluye una barra de escala de 5 cm para comprobar que
+              el marcador mide realmente {markerSizeCm} cm.
             </p>
           </div>
         </div>
@@ -812,33 +839,115 @@ export function SettingsPage() {
               <Compass size={19} />
             </span>
             <div>
-              <h2>Navegación y seguridad</h2>
-              <p>Ajusta cómo se generan las franjas, los márgenes de seguridad y el seguimiento de la ruta.</p>
+              <h2>Limpieza, navegación y seguridad</h2>
+              <p>Elige cómo limpia la barredora, cómo se protegen las zonas de evitar y ajusta los márgenes.</p>
             </div>
           </div>
         </div>
 
+        <div className="field-block">
+          <span className="field-label">Estrategia de limpieza</span>
+          <div className="option-cards two">
+            <button
+              type="button"
+              className={cx("option-card", form.cleaning_mode === "auto_guard" && "selected")}
+              onClick={() => update("cleaning_mode", "auto_guard")}
+            >
+              <span className="option-icon">
+                <ShieldCheck size={20} />
+              </span>
+              <strong>AUTO supervisado</strong>
+              <span>
+                La barredora limpia con su función AUTO. La app solo envía izquierda/derecha/atrás cuando se acerca a
+                una zona de evitar y, al terminar el tiempo, envía volver a la base.
+              </span>
+            </button>
+            <button
+              type="button"
+              className={cx("option-card", form.cleaning_mode === "route" && "selected")}
+              onClick={() => update("cleaning_mode", "route")}
+            >
+              <span className="option-icon">
+                <RouteIcon size={20} />
+              </span>
+              <strong>Ruta por zonas (personalizada)</strong>
+              <span>
+                La app calcula franjas paralelas en cada zona de limpieza y conduce la barredora con las flechas durante
+                toda la misión.
+              </span>
+            </button>
+          </div>
+        </div>
+
         <div className="field-grid three">
-          <div className="form-field">
-            <label className="field-label" htmlFor="lane-spacing">
-              Separación entre franjas (m)
-            </label>
-            <input id="lane-spacing" className="input" type="number" min={0.1} max={1.5} step={0.01} value={form.lane_spacing_m} onChange={(event) => updateNumber("lane_spacing_m", event.target.value)} />
-            <span className="field-help">Ancho efectivo de limpieza. Menor = más pasadas y mejor cobertura.</span>
-          </div>
-          <div className="form-field">
-            <label className="field-label" htmlFor="wall-margin">
-              Margen interior de zona (m)
-            </label>
-            <input id="wall-margin" className="input" type="number" min={0} max={1.5} step={0.01} value={form.wall_margin_m} onChange={(event) => updateNumber("wall_margin_m", event.target.value)} />
-            <span className="field-help">Distancia que la barredora mantiene hacia dentro desde el borde de la zona.</span>
-          </div>
+          {form.cleaning_mode === "auto_guard" ? (
+            <>
+              <div className="form-field">
+                <label className="field-label" htmlFor="auto-duration">
+                  Duración de AUTO (min)
+                </label>
+                <input
+                  id="auto-duration"
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={240}
+                  step={1}
+                  value={form.auto_clean_duration_min}
+                  onChange={(event) => updateNumber("auto_clean_duration_min", event.target.value)}
+                />
+                <span className="field-help">
+                  Tiempo de limpieza AUTO antes de completar la misión y enviar «Volver a la base».
+                </span>
+              </div>
+              <div className="form-field">
+                <label className="field-label" htmlFor="guard-margin">
+                  Margen de guardia (m)
+                </label>
+                <input
+                  id="guard-margin"
+                  className="input"
+                  type="number"
+                  min={0.05}
+                  max={0.5}
+                  step={0.01}
+                  value={form.guard_margin_m}
+                  onChange={(event) => updateNumber("guard_margin_m", event.target.value)}
+                />
+                <span className="field-help">
+                  Distancia extra (además del radio + margen de evitar) a la que la app empieza a girar a la barredora
+                  para alejarla de una zona de evitar. Recomendado: 0.20 m.
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="form-field">
+                <label className="field-label" htmlFor="lane-spacing">
+                  Separación entre franjas (m)
+                </label>
+                <input id="lane-spacing" className="input" type="number" min={0.1} max={1.5} step={0.01} value={form.lane_spacing_m} onChange={(event) => updateNumber("lane_spacing_m", event.target.value)} />
+                <span className="field-help">Ancho efectivo de limpieza. Menor = más pasadas y mejor cobertura.</span>
+              </div>
+              <div className="form-field">
+                <label className="field-label" htmlFor="wall-margin">
+                  Margen interior de zona (m)
+                </label>
+                <input id="wall-margin" className="input" type="number" min={0} max={1.5} step={0.01} value={form.wall_margin_m} onChange={(event) => updateNumber("wall_margin_m", event.target.value)} />
+                <span className="field-help">Distancia que la barredora mantiene hacia dentro desde el borde de la zona.</span>
+              </div>
+            </>
+          )}
           <div className="form-field">
             <label className="field-label" htmlFor="robot-radius">
               Radio de la barredora (m)
             </label>
             <input id="robot-radius" className="input" type="number" min={0.05} max={0.8} step={0.01} value={form.robot_radius_m} onChange={(event) => updateNumber("robot_radius_m", event.target.value)} />
-            <span className="field-help">Se usa para rodear las zonas de evitar. Ej.: 0.16 m para una barredora de 32 cm.</span>
+            <span className="field-help">
+              {form.cleaning_mode === "auto_guard"
+                ? "Se suma a los márgenes para decidir cuándo intervenir cerca de una zona de evitar."
+                : "Se usa para rodear las zonas de evitar. Ej.: 0.16 m para una barredora de 32 cm."}
+            </span>
           </div>
           <div className="form-field">
             <label className="field-label" htmlFor="avoid-margin">
@@ -847,20 +956,24 @@ export function SettingsPage() {
             <input id="avoid-margin" className="input" type="number" min={0} max={0.8} step={0.01} value={form.avoid_margin_m} onChange={(event) => updateNumber("avoid_margin_m", event.target.value)} />
             <span className="field-help">Colchón adicional alrededor de mascotas, cables o plantas.</span>
           </div>
-          <div className="form-field">
-            <label className="field-label" htmlFor="wp-tolerance">
-              Tolerancia de waypoint (m)
-            </label>
-            <input id="wp-tolerance" className="input" type="number" min={0.03} max={0.6} step={0.01} value={form.waypoint_tolerance_m} onChange={(event) => updateNumber("waypoint_tolerance_m", event.target.value)} />
-            <span className="field-help">Distancia a la que se considera alcanzado un punto de la ruta.</span>
-          </div>
-          <div className="form-field">
-            <label className="field-label" htmlFor="heading-tolerance">
-              Tolerancia de rumbo (°)
-            </label>
-            <input id="heading-tolerance" className="input" type="number" min={3} max={45} step={1} value={form.heading_tolerance_deg} onChange={(event) => updateNumber("heading_tolerance_deg", event.target.value)} />
-            <span className="field-help">Si el error de orientación supera este valor, la barredora gira antes de avanzar.</span>
-          </div>
+          {form.cleaning_mode === "route" && (
+            <>
+              <div className="form-field">
+                <label className="field-label" htmlFor="wp-tolerance">
+                  Tolerancia de waypoint (m)
+                </label>
+                <input id="wp-tolerance" className="input" type="number" min={0.03} max={0.6} step={0.01} value={form.waypoint_tolerance_m} onChange={(event) => updateNumber("waypoint_tolerance_m", event.target.value)} />
+                <span className="field-help">Distancia a la que se considera alcanzado un punto de la ruta.</span>
+              </div>
+              <div className="form-field">
+                <label className="field-label" htmlFor="heading-tolerance">
+                  Tolerancia de rumbo (°)
+                </label>
+                <input id="heading-tolerance" className="input" type="number" min={3} max={45} step={1} value={form.heading_tolerance_deg} onChange={(event) => updateNumber("heading_tolerance_deg", event.target.value)} />
+                <span className="field-help">Si el error de orientación supera este valor, la barredora gira antes de avanzar.</span>
+              </div>
+            </>
+          )}
           <div className="form-field">
             <label className="field-label" htmlFor="lost-timeout">
               Tiempo antes de pausar si se pierde el ArUco (s)
@@ -884,11 +997,26 @@ export function SettingsPage() {
           </div>
         </div>
 
+        {form.cleaning_mode === "auto_guard" && (
+          <div className="inline-alert info compact">
+            <Info size={16} />
+            <span>
+              <strong>AUTO supervisado:</strong> las escenas de avanzar/retroceder/girar solo se usan como guardia de las
+              zonas de evitar (y para el control manual). La limpieza la hace la función AUTO de la barredora. Las flechas
+              del mando deben responder mientras la barredora está en AUTO; pruébalo primero con supervisión.
+            </span>
+          </div>
+        )}
+
         <div className="field-grid two">
           <label className="switch-row compact">
             <span>
               <strong>Volver a la base al terminar</strong>
-              <small>Al completar todas las franjas se envía el comando «Volver a la base».</small>
+              <small>
+                {form.cleaning_mode === "auto_guard"
+                  ? "Al agotarse el tiempo de AUTO se envía la escena «Volver a la base»."
+                  : "Al completar todas las franjas se envía el comando «Volver a la base»."}
+              </small>
             </span>
             <span className="switch">
               <input type="checkbox" checked={form.auto_dock_on_complete} onChange={(event) => update("auto_dock_on_complete", event.target.checked)} />

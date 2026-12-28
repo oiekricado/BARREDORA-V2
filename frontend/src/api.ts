@@ -226,6 +226,9 @@ export function streamUrl(streamId: number, nonce: number, overlay = true): stri
   return `/api/stream?overlay=${overlay ? 1 : 0}&s=${streamId}&n=${nonce}`;
 }
 
-export function markerSheetUrl(markerId: number, version?: string | number): string {
-  return `/api/marker/sheet.png?marker_id=${markerId}${version !== undefined ? `&v=${encodeURIComponent(String(version))}` : ""}`;
+export function markerSheetUrl(markerId: number, version?: string | number, sizeCm?: number): string {
+  let url = `/api/marker/sheet.png?marker_id=${markerId}`;
+  if (sizeCm !== undefined) url += `&size_cm=${encodeURIComponent(String(sizeCm))}`;
+  if (version !== undefined) url += `&v=${encodeURIComponent(String(version))}`;
+  return url;
 }

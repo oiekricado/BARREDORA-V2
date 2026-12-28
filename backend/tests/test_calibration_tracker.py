@@ -113,6 +113,24 @@ def test_tracker_ignores_other_marker_ids_and_lost_frames():
     assert gone.detected is False and gone.pose is None
 
 
+def test_tracker_detects_small_distant_marker():
+    """Un marcador de ~14 px (barredora lejos) debe seguir detectándose."""
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    frame = sim.render(time.monotonic())
+    small = cv2.resize(frame, (432, 243), interpolation=cv2.INTER_AREA)
+    small_cal = cal.scaled_to(432, 243)
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=12)
+    result = tracker.detect(small, small_cal, time.monotonic())
+    assert result.detected is True and result.pose is not None
+    assert result.marker_px and 10.0 < result.marker_px < 20.0
+    assert result.pose.x == pytest.approx(0.45, abs=0.04)
+    assert result.pose.y == pytest.approx(1.5, abs=0.04)
+    # Si el mínimo configurado es mayor que el tamaño real, se descarta.
+    strict = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=25)
+    assert strict.detect(small, small_cal, time.monotonic()).detected is False
+
+
 def test_marker_bitmap_is_black_and_white_square():
     img = generate_marker_bitmap(7, 120)
     assert img.shape == (120, 120)

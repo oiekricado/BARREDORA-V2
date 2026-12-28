@@ -206,6 +206,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   safety: "Seguridad",
   emergency: "Emergencia",
   user_abort: "Usuario",
+  guard: "Guardia",
   schedule: "Horario",
   shutdown: "Apagado",
 };

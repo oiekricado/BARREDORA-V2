@@ -41,6 +41,11 @@ puente ESP32 local).
   (*boustrophedon*) orientadas según el eje más largo, las recorta contra obstáculos y conecta todo
   con A* sobre una rejilla de ocupación. El resultado es una ruta con estadísticas de distancia,
   superficie, franjas y tiempo estimado.
+- **Estrategia AUTO supervisado** (predeterminada en Docker/Coolify): la barredora limpia con su
+  propia función **AUTO**; la app solo usa las escenas direccionales (girar/retroceder) como
+  guardia cuando la barredora se acerca a una **zona de evitar**, y al terminar el tiempo
+  configurado envía volver a la base. La estrategia «Ruta por zonas» sigue disponible en
+  Configuración.
 - **Control en lazo cerrado con visión**: durante la misión la app compara la pose ArUco con el
   siguiente punto de la ruta y decide girar a izquierda/derecha o avanzar. Si el marcador se pierde
   más de un tiempo configurable, **pausa la misión y envía Play/Pausa**.
@@ -49,6 +54,10 @@ puente ESP32 local).
   - **Home Assistant** por REST: reutiliza tu control IR de Smart Life con scripts o servicios.
   - **Puente ESP32 IR** por HTTP local, con firmware incluido para aprender los códigos RAW de tu
     mando y emitirlos sin nube.
+- **Visión robusta a distancia**: la hoja imprimible del marcador se genera de 8 a 18 cm (15 cm
+  por defecto) y el detector reintenta a 2× cuando el marcador es pequeño o está lejos. Con más
+  resolución de cámara (`CAMERA_WIDTH=1280`, `CAMERA_HEIGHT=720` o 1920×1080) se gana bastante
+  alcance.
 - **Panel en tiempo real**: video MJPEG con overlay (zonas, ruta, robot, objetivo), pose, estado de
   la misión, cobertura, pausa/reanudar/cancelar, control manual tipo D-pad y **parada de
   emergencia** siempre visible.
@@ -142,6 +151,47 @@ el stream MJPEG sin el panel web, la hibernación se activará igualmente tras l
 desactívala (`POWER_SAVE_ENABLED=false` o desde Configuración) o sondea `/api/state`
 periódicamente si necesitas la cámara siempre encendida.
 
+### Estrategias de limpieza: AUTO supervisado vs. Ruta por zonas
+
+En **Configuración → Limpieza, navegación y seguridad → Estrategia de limpieza** eliges entre dos
+formas de trabajar. En Docker/Coolify el valor inicial es `auto_guard`; en ejecución local sin
+variables es `route`.
+
+**AUTO supervisado (`cleaning_mode=auto_guard`)** — pensado para dejar que la barredora limpie con
+su propia función AUTO y usar las flechas solo como protección:
+
+1. Al pulsar **Iniciar AUTO supervisado**, la app envía únicamente la escena `auto` (no envía
+   `pause` inicial). La barredora empieza su limpieza AUTO normal.
+2. La app sigue la pose ArUco. Mientras la barredora está lejos de las zonas de evitar **no envía
+   ningún comando direccional**.
+3. Si detecta que se acerca a una zona de evitar (a `radio + margen_evitar + guard_margin_m`), envía
+   `turn_left`/`turn_right` para girarla hacia fuera; si entra en la franja de peligro, envía
+   `backward`. Estos comandos salen con origen **«Guardia»** en la actividad reciente. El margen
+   se ajusta con **Margen de guardia (m)** (0.20 m por defecto).
+4. La misión termina cuando se cumple la **Duración de AUTO** (`auto_clean_duration_min`, 20 min por
+   defecto); entonces envía `dock` si «Volver a la base al terminar» está activo. También puedes
+   cancelar antes con **Cancelar misión** o la parada de emergencia.
+5. **Pausar** detiene la barredora (envía `pause`) y **Reanudar** vuelve a enviar `auto`. Si se
+   pierde el marcador más de `lost_timeout_s`, se pausa por seguridad y se envía `pause`.
+6. El historial guarda modo, duración, recorrido, intervenciones de guardia y zonas de evitar.
+
+> Importante: esta estrategia necesita que las flechas del mando (o las escenas equivalentes)
+> **tengan efecto mientras la barredora está en modo AUTO**. En algunos robots las flechas solo
+> funcionan en pausa/reposo; si tu modelo las ignora durante AUTO, la guardia no podrá desviarlo y
+> conviene usar la estrategia de ruta por zonas. Pruébalo primero con supervisión y la parada de
+> emergencia a mano. Si la barredora se aleja más allá de lo que la cámara detecta, se pausa por
+> seguridad (por eso el marcador grande y la resolución alta son importantes).
+
+**Ruta por zonas (`cleaning_mode=route`)** — la app calcula las franjas y conduce la barredora con
+`forward`, `turn_left`, `turn_right` durante toda la misión, usando las zonas de limpieza
+seleccionadas y rodeando las de evitar. Es la estrategia que usan las pruebas de ruta y el
+planificador descrito arriba.
+
+En el panel, la tarjeta de misión y las estadísticas cambian según la estrategia: con AUTO
+supervisado verás **Guardia** (intervenciones), **Tiempo AUTO** y **Zonas de evitar** en lugar de
+cobertura y franjas. En **Zonas y rutas** no se calcula vista previa de ruta cuando está activo
+AUTO supervisado.
+
 ## El control remoto y sus funciones
 
 El mando de la foto tiene estas funciones; la app las expone con nombres configurables:
@@ -184,6 +234,10 @@ Esta app está diseñada para ser honesta con lo que puede y no puede hacer:
 - **Supervisa las primeras pruebas.** La app rodea las zonas de evitar planificadas, pero no
   conoce obstáculos no marcados; los sensores antichoque/anticaída de la barredora siguen siendo
   importantes. Ten a mano la **Parada de emergencia** y el mando original.
+- **AUTO supervisado depende del robot**: si tu barredora ignora las flechas mientras limpia en
+  AUTO, la guardia de zonas de evitar no podrá girarla; compruébalo en el control manual antes de
+  confiar en esta estrategia. El marcador debe verse de lejos: imprime 15–18 cm y sube la
+  resolución de la cámara si hace falta.
 - **La simulación y la API están cubiertas por pruebas automáticas.** El firmware ESP32 y los
   adaptadores reales (Home Assistant/ESP32) requieren que los pruebes con tu hardware y tu mando.
 
@@ -228,7 +282,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 33 pruebas: geometría, ArUco, planificador, adaptadores, misiones, API y auth
+cd backend && pytest -q          # 38 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -384,25 +438,36 @@ pueden solaparse con todo.
 1. **Instala la cámara** mirando hacia abajo, cenital, fija y con todo el área de trabajo visible
    (incluida la base de carga). Evita contraluz y sombras duras sobre el marcador.
 2. En **Configuración → Cámara** elige «Webcam USB del servidor» o «Cámara IP o URL», ajusta los FPS
-   (6–8) y guarda.
+   (6–8) y guarda. Si la barredora se aleja y el marcador no se detecta, sube
+   `CAMERA_WIDTH=1280`, `CAMERA_HEIGHT=720` (o 1920×1080) en Coolify y redespliega: la calibración
+   se reescala automáticamente al nuevo tamaño de frame.
 3. En **Configuración → Calibración de cámara**:
    - Pulsa **Capturar imagen** si quieres una instantánea nueva.
    - Marca las 4 esquinas del rectángulo de trabajo en orden: **superior izquierda → superior
      derecha → inferior derecha → inferior izquierda**. Puedes arrastrar los puntos.
    - Escribe el **ancho** y **alto reales en metros** (mide con cinta métrica sobre el piso).
    - Pulsa **Guardar calibración**.
-4. Imprime la hoja del marcador (Configuración → Marcador ArUco → *Descargar hoja A4*) al 100 %,
-   comprueba la barra de 5 cm, y pégala plana sobre la barredora con la flecha naranja apuntando
-   hacia el frente real del robot.
+4. Imprime la hoja del marcador (Configuración → Marcador ArUco → elige **12, 15 o 18 cm** →
+   *Descargar hoja A4*) al 100 %, comprueba la barra de 5 cm, y pégala plana sobre la barredora con
+   la flecha naranja apuntando hacia el frente real del robot.
 5. Coloca la barredora en el área y comprueba en el panel que aparece «Marcador detectado» y que la
    posición y la orientación tienen sentido. Si la flecha de rumbo no coincide con el frente real,
    ajusta «Ajuste de orientación» (grados) y guarda.
 6. Define tus zonas reales en **Zonas y rutas** (las zonas de ejemplo solo sirven para la simulación).
+   Con **AUTO supervisado** las zonas de limpieza no generan ruta; las importantes son las **zonas de
+   evitar**, que la app vigila durante la limpieza AUTO.
 
-Consejos: un marcador de 10–12 cm impreso en papel mate suele detectarse bien a 2–4 m; si la imagen
-es muy ancha o la cámara tiene distorsión, mantén la cámara lo más alta y centrada posible. El
-tamaño físico del marcador no afecta a las medidas (la escala la fija la calibración), pero sí a la
-facilidad de detección.
+Consejos para que el marcador se detecte cuando la barredora está lejos:
+
+- Imprime el marcador **grande** (15 cm por defecto; 18 cm si cabe en la parte superior del robot) en
+  papel mate, sin plástico brillante ni dobleces. El tamaño físico no afecta a las medidas.
+- Sube la resolución de la cámara a **1280×720** o **1920×1080** (`CAMERA_WIDTH`, `CAMERA_HEIGHT` en
+  Coolify). El marcador ocupa muchos más píxeles y el detector reintenta a 2× cuando no lo ve.
+- En Configuración → Marcador ArUco baja **Tamaño mínimo en pantalla** a **10–12 px**.
+- Coloca la cámara lo más centrada y alta posible, sin recortar el recorrido de la barredora; si la
+  imagen es muy ancha o tiene distorsión, mantén la cámara centrada.
+- Con más resolución quizá quieras bajar `camera_fps` a 5–6 para no cargar al servidor; la
+  hibernación por inactividad sigue funcionando igual.
 
 ## Control IR: Smart Life / Home Assistant / ESP32
 
@@ -489,10 +554,12 @@ Variables de entorno del servidor (ver `.env.example`):
 | `SESSION_SECRET` | derivado | Secreto HMAC de la cookie de sesión. |
 | `COOKIE_SECURE` | `false` | `true` con HTTPS (Coolify + TLS). |
 | `APP_TIMEZONE` | `America/Mexico_City` | Zona horaria inicial de horarios. |
-| `CAMERA_WIDTH`, `CAMERA_HEIGHT` | `960`, `540` | Resolución de trabajo para cámaras reales. |
+| `CAMERA_WIDTH`, `CAMERA_HEIGHT` | `1280`, `720` | Resolución de trabajo para cámaras reales. Sube a 1920×1080 si necesitas más alcance con el marcador. |
 | `CAMERA_SOURCE`, `CAMERA_FPS` | `sim`, `8` | Valores iniciales de cámara (primer arranque). |
 | `IR_BACKEND`, `HA_URL`, `HA_TOKEN`, `ESP32_URL`, `ESP32_TOKEN` | `sim`, vacíos | Valores iniciales de control IR. |
 | `HA_COMMANDS_JSON` | mapa de scripts | Mapa de comandos inicial en una línea JSON. |
+| `CLEANING_MODE` | `auto_guard` en Docker; `route` en código | Estrategia inicial: `auto_guard` (AUTO + guardia de zonas de evitar) o `route` (ruta por franjas). |
+| `AUTO_CLEAN_DURATION_MIN`, `GUARD_MARGIN_M` | `20`, `0.20` | Duración inicial de AUTO y margen de guardia (m) alrededor de zonas de evitar. |
 | `POWER_SAVE_ENABLED` | `true` | Hibernar cámara/detector sin actividad. |
 | `IDLE_SLEEP_AFTER_S` | `30` | Segundos sin actividad antes de hibernar. |
 | `SCHEDULE_PREWAKE_S` | `25` | Anticipación con la que despierta antes de un horario. |
@@ -511,12 +578,16 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 - **Frontend**: React 18, TypeScript, Vite 5, React Router y lucide-react. CSS propio (sin framework
   de UI) con tema oscuro, responsive y PWA.
 - **Pruebas backend**: `pytest` cubre homografía/calibración, tracker ArUco sobre la cámara
-  simulada, planificador (franjas, obstáculos, zonas cóncavas, A*), adaptadores Home Assistant y
-  ESP32 con transportes simulados, pasarela/cooldown, motor de misión (pausa por pérdida del
-  marcador, aborto, auto-dock), API completa con TestClient y autenticación.
-- **Frontend**: `tsc --noEmit` estricto + build de Vite; el flujo principal se validó con
-  Playwright sobre la app real (misión completa, pausa/reanudación, dibujo y borrado de zonas,
-  horarios, ajustes, vista móvil).
+  simulada (incluido marcador pequeño/lejano), planificador (franjas, obstáculos, zonas cóncavas,
+  A*), adaptadores Home Assistant y ESP32 con transportes simulados, pasarela/cooldown, motor de
+  misión por ruta (pausa por pérdida del marcador, aborto, auto-dock), **misión AUTO supervisada**
+  (guardia que solo envía giros/retroceso cerca de zonas de evitar, pausa/reanudación, finalización
+  con AUTO + base), ahorro de energía (hibernación, despertar por API/horario, caché JPEG), API
+  completa con TestClient y autenticación.
+- **Frontend**: `tsc --noEmit` estricto + build de Vite; los flujos principales se validaron con
+  Playwright sobre la app real (misión por ruta, misión AUTO supervisada, pausa/reanudación, dibujo
+  y borrado de zonas, horarios, ajustes, hoja de marcador grande, hibernación al cerrar/ocultar la
+  pestaña, cámara HTTP real, vista móvil).
 - **CI**: `.github/workflows/ci.yml` ejecuta pruebas del backend, build del frontend y construcción
   de la imagen Docker en cada push/PR. No publica imágenes; Coolify construye desde tu repositorio.
 
@@ -528,7 +599,8 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   ├── app/
 │   │   ├── main.py          # FastAPI, auth, API, MJPEG, SPA estática
 │   │   ├── controller.py    # Orquestador: runtime, misiones, horarios, estado
-│   │   ├── mission.py       # Motor de misión en lazo cerrado
+│   │   ├── mission.py       # Motor de misión por ruta en lazo cerrado
+│   │   ├── auto_mission.py  # Misión AUTO supervisada + guardia de zonas de evitar
 │   │   ├── planner.py       # Franjas boustrofedón + A* (Shapely)
 │   │   ├── tracker.py       # Detección ArUco y suavizado de pose
 │   │   ├── calibration.py   # Homografía de 4 puntos
@@ -536,11 +608,11 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── camera.py        # Webcam/RTSP/HTTP con reconexión
 │   │   ├── adapters.py      # Simulación, Home Assistant, ESP32 + pasarela
 │   │   ├── overlay.py       # Zonas, ruta, robot y objetivo sobre el video
-│   │   ├── marker.py        # Hoja imprimible A4 del marcador
+│   │   ├── marker.py        # Hoja imprimible A4 del marcador (8–18 cm)
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 33 pruebas pytest
+│   ├── tests/               # 38 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/
@@ -552,6 +624,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   ├── public/              # Iconos, favicon y manifest PWA
 │   └── package.json
 ├── firmware/esp32_ir_bridge/  # Sketch Arduino, secrets.h.example y README
+├── home-assistant/            # JSON de escenas + scripts YAML + guía para HA
 ├── docs/screenshots/
 ├── .github/workflows/ci.yml
 ├── Dockerfile

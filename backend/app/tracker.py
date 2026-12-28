@@ -97,7 +97,12 @@ class ArucoTracker:
 
     # ------------------------------------------------------------------ detección
     def _extract_raw(
-        self, corners: object, ids: object, calibration: Calibration
+        self,
+        corners: object,
+        ids: object,
+        calibration: Calibration,
+        *,
+        scale: float = 1.0,
     ) -> tuple[Pose, float] | None:
         if ids is None or corners is None:
             return None
@@ -108,14 +113,12 @@ class ArucoTracker:
 
         best: tuple[float, np.ndarray] | None = None
         for index in matches:
-            pts = np.asarray(corners[int(index)], dtype=np.float64).reshape(4, 2)
+            pts = np.asarray(corners[int(index)], dtype=np.float64).reshape(4, 2) / float(scale)
             side_a = float(np.linalg.norm(pts[1] - pts[0]))
             side_b = float(np.linalg.norm(pts[2] - pts[1]))
             side_c = float(np.linalg.norm(pts[3] - pts[2]))
             side_d = float(np.linalg.norm(pts[0] - pts[3]))
             marker_px = (side_a + side_b + side_c + side_d) / 4.0
-            if marker_px < self.min_marker_px:
-                continue
             if best is None or marker_px > best[0]:
                 best = (marker_px, pts)
         if best is None:
@@ -148,12 +151,24 @@ class ArucoTracker:
             return self._miss(now)
 
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
-        try:
-            corners, ids, _rejected = self._detector.detectMarkers(gray)
-        except cv2.error:
-            return self._miss(now)
-
-        extracted = self._extract_raw(corners, ids, calibration)
+        extracted: tuple[Pose, float] | None = None
+        # Primero a resolución nativa; si no aparece, reintenta con 2x (marcador
+        # lejano/pequeño). El coste extra solo se paga cuando no se detecta.
+        for scale in (1.0, 2.0):
+            try:
+                if scale == 1.0:
+                    corners, ids, _rejected = self._detector.detectMarkers(gray)
+                else:
+                    upscaled = cv2.resize(
+                        gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
+                    )
+                    corners, ids, _rejected = self._detector.detectMarkers(upscaled)
+            except cv2.error:
+                break
+            candidate = self._extract_raw(corners, ids, calibration, scale=scale)
+            if candidate is not None and candidate[1] >= self.min_marker_px:
+                extracted = candidate
+                break
         if extracted is None:
             return self._miss(now)
 

@@ -54,6 +54,10 @@ def test_bootstrap_snapshot_and_marker_sheet(client: TestClient):
     assert sheet.content[:8] == b"\x89PNG\r\n\x1a\n"
     assert sheet.headers["X-ArUco-Dictionary"] == "DICT_4X4_50"
     assert client.get("/api/marker/sheet.png?marker_id=99").status_code == 422
+    big = client.get("/api/marker/sheet.png?marker_id=0&size_cm=18")
+    assert big.status_code == 200 and big.content[:8] == b"\x89PNG\r\n\x1a\n"
+    assert client.get("/api/marker/sheet.png?marker_id=0&size_cm=25").status_code == 422
+    assert client.get("/api/marker/sheet.png?marker_id=0&size_cm=6").status_code == 422
 
     health = client.get("/health")
     assert health.status_code == 200 and health.json()["healthy"] is True

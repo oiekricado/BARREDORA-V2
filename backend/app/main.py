@@ -272,13 +272,17 @@ def create_app(env: EnvConfig | None = None, controller: Controller | None = Non
 
     # -------------------------------------------------------- marcador / hoja
     @app.get("/api/marker/sheet.png")
-    def marker_sheet(request: Request, marker_id: int | None = Query(default=None, ge=0, le=49)):
+    def marker_sheet(
+        request: Request,
+        marker_id: int | None = Query(default=None, ge=0, le=49),
+        size_cm: float = Query(default=15.0, ge=8.0, le=18.0),
+    ):
         ctrl = _controller(request)
         mid = ctrl.settings.marker_id if marker_id is None else int(marker_id)
         if not (0 <= mid <= 49):
             raise HTTPException(status_code=422, detail="El ID del marcador debe estar entre 0 y 49.")
         try:
-            data = generate_marker_sheet_png(mid)
+            data = generate_marker_sheet_png(mid, size_cm=size_cm)
         except Exception as exc:  # pragma: no cover
             log.exception("No se pudo generar la hoja del marcador")
             raise HTTPException(status_code=500, detail="No se pudo generar la hoja del marcador.") from exc

@@ -21,6 +21,7 @@ from shapely.geometry import Polygon
 
 from . import __version__
 from .adapters import AdapterError, CommandGateway, CommandResult, build_adapter
+from .auto_mission import AutoGuardMission
 from .calibration import (
     SIM_FRAME_HEIGHT,
     SIM_FRAME_WIDTH,
@@ -746,7 +747,11 @@ class Controller:
             overlay_active = False
             completed_lanes = 0
             target: tuple[float, float] | None = None
-            if mission is not None and mission_snap is not None:
+            if (
+                mission is not None
+                and mission_snap is not None
+                and getattr(mission, "route", None) is not None
+            ):
                 state = mission_snap["state"]
                 if state in ("running", "paused"):
                     overlay_route = mission.route
@@ -760,6 +765,10 @@ class Controller:
                     completed_lanes = len(mission.route.get("lane_segments") or [])
                 elif preview is not None:
                     overlay_route = preview
+            elif mission is not None and mission_snap is not None and mission_snap["state"] in ("running", "paused"):
+                # AUTO supervisado: sin ruta; solo zonas, robot y objetivo actual.
+                overlay_route = preview
+                overlay_active = False
             elif preview is not None:
                 overlay_route = preview
             dock = (settings.dock_x, settings.dock_y, settings.dock_yaw_deg)
@@ -902,7 +911,12 @@ class Controller:
 
         mission_snap = mission.snapshot(now) if mission is not None else None
         route_summary: dict[str, Any] | None = None
-        if mission is not None and mission_snap is not None and mission_snap["active"]:
+        if (
+            mission is not None
+            and mission_snap is not None
+            and mission_snap["active"]
+            and getattr(mission, "route", None) is not None
+        ):
             route_summary = self._route_summary(mission.route, active=True)
         elif preview is not None:
             route_summary = self._route_summary(preview, active=False)
@@ -1163,6 +1177,11 @@ class Controller:
                 raise ConflictError("El sistema se está reiniciando; inténtalo de nuevo en un momento.")
             if self._is_busy_locked():
                 raise ConflictError("Hay una misión activa. Termínala o cancélala antes de planificar otra ruta.")
+            cleaning_mode = self.settings.cleaning_mode
+        if cleaning_mode == "auto_guard":
+            raise ValueError(
+                "La estrategia AUTO supervisado no usa rutas planificadas: inicia la limpieza directamente."
+            )
         if not isinstance(zone_ids, list):
             raise ValueError("zone_ids debe ser una lista.")
         try:
@@ -1180,8 +1199,9 @@ class Controller:
         with self._lock:
             mission = self._mission
             preview = self._preview_route
-            if mission is not None and mission.is_active:
-                route = copy.deepcopy(mission.route)
+            mission_route = getattr(mission, "route", None) if mission is not None else None
+            if mission is not None and mission.is_active and mission_route is not None:
+                route = copy.deepcopy(mission_route)
                 route["active"] = True
                 route["mission_id"] = mission.id
                 return route
@@ -1195,8 +1215,8 @@ class Controller:
         return {"route": self.get_route_public()}
 
     def start_mission(self, zone_ids: Any, source: str = "web") -> dict[str, Any]:
-        if not isinstance(zone_ids, list) or not zone_ids:
-            raise ValueError("Selecciona al menos una zona de limpieza.")
+        if not isinstance(zone_ids, list):
+            raise ValueError("zone_ids debe ser una lista.")
         with self._start_lock:
             with self._lock:
                 if self._reconfiguring:
@@ -1215,6 +1235,11 @@ class Controller:
                 raise ValueError(
                     "No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara e inténtalo de nuevo."
                 )
+            if settings.cleaning_mode == "auto_guard":
+                assert gateway is not None
+                return self._start_auto_mission(zone_ids, source, settings, gateway, db)
+            if not zone_ids:
+                raise ValueError("Selecciona al menos una zona de limpieza.")
             # Planificar desde la pose actual.
             route = self._plan_route([str(z) for z in zone_ids])
             route["start_source"] = "robot"
@@ -1268,7 +1293,78 @@ class Controller:
             )
             return engine.snapshot(now_mono)
 
-    def _require_mission(self) -> MissionEngine:
+    def _start_auto_mission(
+        self,
+        zone_ids: list[Any],
+        source: str,
+        settings: Settings,
+        gateway: CommandGateway,
+        db: Database,
+    ) -> dict[str, Any]:
+        """Inicia una limpieza AUTO supervisada (sin ruta; flechas solo para zonas de evitar)."""
+        with self._lock:
+            zones_copy = copy.deepcopy(self.zones)
+        clean_by_id = {str(z["id"]): z for z in zones_copy if z.get("type") == "clean"}
+        zones_info: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_id in zone_ids:
+            zid = str(raw_id)
+            zone = clean_by_id.get(zid)
+            if zone is None:
+                raise ValueError(f"La zona {raw_id!r} no es una zona de limpieza válida.")
+            if zid in seen:
+                continue
+            seen.add(zid)
+            zones_info.append(
+                {"id": zid, "name": str(zone.get("name", zid)), "color": str(zone.get("color", "#ff8a3d"))}
+            )
+        now_mono = time.monotonic()
+        started_at = utc_now_iso()
+        mission_id = db.create_mission(
+            {
+                "started_at": started_at,
+                "status": "running",
+                "source": source,
+                "zone_ids": [z["id"] for z in zones_info],
+                "zones": zones_info,
+                "planned_distance_m": 0.0,
+                "waypoints": 0,
+            }
+        )
+        # Arranque de la función AUTO nativa de la barredora.
+        result = gateway.send("auto", source="mission", force=True)
+        if not result.ok:
+            db.finish_mission(
+                mission_id,
+                status="error",
+                ended_at=utc_now_iso(),
+                message=f"No se pudo iniciar AUTO en la barredora: {result.detail}",
+            )
+            raise AdapterError(f"No se pudo iniciar la limpieza AUTO: {result.detail}")
+        engine = AutoGuardMission(
+            mission_id=mission_id,
+            zones=zones_copy,
+            zones_info=zones_info,
+            settings=settings,
+            gateway=gateway,
+            db=db,
+            source=source,
+            started_mono=now_mono,
+            started_at=started_at,
+        )
+        with self._lock:
+            self._mission = engine
+            self._preview_route = None
+        log.info(
+            "Misión #%s iniciada (%s): AUTO supervisado, %s s de duración, %s zonas de evitar.",
+            mission_id,
+            source,
+            int(settings.auto_clean_duration_min * 60),
+            engine.avoid_count,
+        )
+        return engine.snapshot(now_mono)
+
+    def _require_mission(self) -> Any:
         with self._lock:
             mission = self._mission
         if mission is None:
@@ -1289,6 +1385,8 @@ class Controller:
         try:
             return mission.resume(pose_available=pose_available)
         except ValueError as exc:
+            if "No se pudo reanudar AUTO" in str(exc):
+                raise AdapterError(str(exc)) from exc
             raise ConflictError(str(exc)) from exc
 
     def abort_mission(self, message: str = "Misión cancelada") -> dict[str, Any]:

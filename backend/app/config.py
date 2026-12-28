@@ -80,7 +80,7 @@ class Settings(BaseModel):
     # ArUco
     marker_id: int = Field(default=0, ge=0, le=49)
     marker_offset_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
-    marker_min_px: float = Field(default=16.0, ge=5.0, le=300.0)
+    marker_min_px: float = Field(default=12.0, ge=5.0, le=300.0)
     smoothing_alpha: float = Field(default=0.55, gt=0.0, le=1.0)
 
     # Control IR
@@ -93,6 +93,11 @@ class Settings(BaseModel):
     esp32_token: str = Field(default="", max_length=500)
     command_cooldown_s: float = Field(default=0.25, ge=0.0, le=30.0)
     pause_before_mission: bool = True
+
+    # Estrategia de limpieza
+    cleaning_mode: Literal["route", "auto_guard"] = "route"
+    auto_clean_duration_min: float = Field(default=20.0, ge=0.05, le=240.0)
+    guard_margin_m: float = Field(default=0.20, ge=0.02, le=0.5)
 
     # Navegación y seguridad
     lost_timeout_s: float = Field(default=1.5, ge=0.2, le=30.0)
@@ -212,8 +217,8 @@ def load_env() -> EnvConfig:
         web_dir=web_dir,
         app_password=os.environ.get("APP_PASSWORD", ""),
         session_secret=os.environ.get("SESSION_SECRET", ""),
-        camera_width=_int("CAMERA_WIDTH", 960, 320, 3840),
-        camera_height=_int("CAMERA_HEIGHT", 540, 240, 2160),
+        camera_width=_int("CAMERA_WIDTH", 1280, 320, 3840),
+        camera_height=_int("CAMERA_HEIGHT", 720, 240, 2160),
         default_timezone=default_tz,
         log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     )
@@ -234,6 +239,9 @@ def initial_settings(env: EnvConfig) -> Settings:
         "MARKER_ID": ("marker_id", int),
         "MARKER_OFFSET_DEG": ("marker_offset_deg", float),
         "COMMAND_COOLDOWN_S": ("command_cooldown_s", float),
+        "CLEANING_MODE": ("cleaning_mode", str),
+        "AUTO_CLEAN_DURATION_MIN": ("auto_clean_duration_min", float),
+        "GUARD_MARGIN_M": ("guard_margin_m", float),
         "LANE_SPACING_M": ("lane_spacing_m", float),
         "WALL_MARGIN_M": ("wall_margin_m", float),
         "ROBOT_RADIUS_M": ("robot_radius_m", float),
@@ -264,4 +272,5 @@ def initial_settings(env: EnvConfig) -> Settings:
         raw.pop("ha_commands", None)
         raw.pop("marker_id", None)
         raw.pop("ir_backend", None)
+        raw.pop("cleaning_mode", None)
         return Settings.model_validate(raw)

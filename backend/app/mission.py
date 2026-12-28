@@ -132,6 +132,7 @@ class MissionEngine:
         with self._lock:
             return self._waypoint_index
 
+    @property
     def target(self) -> tuple[float, float] | None:
         with self._lock:
             if self._last_target is not None:
@@ -179,6 +180,7 @@ class MissionEngine:
                 target = {"x": wp.x, "y": wp.y}
             return {
                 "id": self.id,
+                "mode": "route",
                 "state": state,
                 "active": state in ("running", "paused"),
                 "pause_reason": self._pause_reason,

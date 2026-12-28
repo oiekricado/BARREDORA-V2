@@ -141,6 +141,9 @@ class SimWorld:
         self._avoid_polygons: list[list[tuple[float, float]]] = []
         self._last_result: tuple[bool, str] = (True, "ok")
         self._activity_mode: str | None = None
+        self._auto_cleaning = False
+        self._auto_speed = 0.13  # m/s
+        self._last_sync = time.monotonic()
 
         src = np.asarray([[0, 0], [CANVAS_W, 0], [CANVAS_W, CANVAS_H], [0, CANVAS_H]], dtype=np.float32)
         dst = np.asarray(SIM_CORNERS_PX, dtype=np.float32)
@@ -182,6 +185,8 @@ class SimWorld:
             self._x, self._y, self._yaw = self._dock
             self._step = None
             self._activity_mode = None
+            self._auto_cleaning = False
+            self._last_sync = time.monotonic()
             self._last_result = (True, "ok")
 
     def set_avoid_zones(self, zones: Sequence[dict[str, Any]]) -> None:
@@ -208,16 +213,44 @@ class SimWorld:
 
     # ------------------------------------------------------------- cinemática
     def _sync(self, now: float) -> None:
-        if self._step is None:
+        now = float(now)
+        if self._step is not None:
+            step = self._step
+            t = clamp((now - step.start_time) / max(step.duration, 1e-6), 0.0, 1.0)
+            self._x = step.x0 + (step.x1 - step.x0) * t
+            self._y = step.y0 + (step.y1 - step.y0) * t
+            self._yaw = normalize_deg(step.yaw0 + wrap_deg(step.yaw1 - step.yaw0) * t)
+            if t >= 1.0:
+                self._x, self._y, self._yaw = step.x1, step.y1, step.yaw1
+                self._step = None
+                self._last_sync = now
             return
-        step = self._step
-        t = clamp((now - step.start_time) / max(step.duration, 1e-6), 0.0, 1.0)
-        self._x = step.x0 + (step.x1 - step.x0) * t
-        self._y = step.y0 + (step.y1 - step.y0) * t
-        self._yaw = normalize_deg(step.yaw0 + wrap_deg(step.yaw1 - step.yaw0) * t)
-        if t >= 1.0:
-            self._x, self._y, self._yaw = step.x1, step.y1, step.yaw1
-            self._step = None
+        if not self._auto_cleaning:
+            self._last_sync = now
+            return
+        # Movimiento autónomo tipo AUTO: avanza y gira al chocar con la pared.
+        dt = clamp(now - self._last_sync, 0.0, 0.5)
+        self._last_sync = now
+        if dt <= 0.0:
+            return
+        rad = math.radians(self._yaw)
+        nx = self._x + math.cos(rad) * self._auto_speed * dt
+        ny = self._y + math.sin(rad) * self._auto_speed * dt
+        r = self._robot_radius
+        if not (r <= nx <= self._room_w - r and r <= ny <= self._room_h - r):
+            self._step = _Step(
+                start_time=now,
+                duration=0.4,
+                x0=self._x,
+                y0=self._y,
+                yaw0=self._yaw,
+                x1=self._x,
+                y1=self._y,
+                yaw1=normalize_deg(self._yaw + 90.0),
+                kind="auto_turn",
+            )
+            return
+        self._x, self._y = nx, ny
 
     def _translation_blocked(self, x0: float, y0: float, x1: float, y1: float) -> tuple[bool, str]:
         r = self._robot_radius
@@ -303,6 +336,8 @@ class SimWorld:
                 return self._last_result
             if kind == "pause":
                 self._step = None
+                self._auto_cleaning = False
+                self._last_sync = now
                 self._activity_mode = None
                 self._last_result = (True, "ok")
                 return self._last_result
@@ -310,6 +345,7 @@ class SimWorld:
                 dx, dy, dyaw = self._dock
                 dist = math.hypot(dx - self._x, dy - self._y)
                 adyaw = abs(wrap_deg(dyaw - self._yaw))
+                self._auto_cleaning = False
                 self._activity_mode = None
                 if dist < 0.02 and adyaw < 1.0:
                     self._x, self._y, self._yaw = dx, dy, dyaw
@@ -330,7 +366,12 @@ class SimWorld:
                 )
                 self._last_result = (True, "ok")
                 return self._last_result
-            if kind in ("auto", "spot", "edge"):
+            if kind == "auto":
+                self._auto_cleaning = True
+                self._activity_mode = "auto"
+                self._last_result = (True, "ok")
+                return self._last_result
+            if kind in ("spot", "edge"):
                 self._activity_mode = kind
                 self._last_result = (True, "ok")
                 return self._last_result

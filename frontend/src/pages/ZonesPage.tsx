@@ -73,9 +73,10 @@ function buildFloorRoute(route: RouteDoc, cal: CalibrationDoc) {
 }
 
 export function ZonesPage() {
-  const { zones: savedZones, calibration, state, refreshBootstrap, syncState } = useApp();
+  const { zones: savedZones, calibration, state, settings, refreshBootstrap, syncState } = useApp();
   const toast = useToast();
   const cal = calibration.calibration;
+  const autoMode = settings.cleaning_mode === "auto_guard";
   const frameW = cal?.frame_width ?? state.camera.width;
   const frameH = cal?.frame_height ?? state.camera.height;
   const locked = state.busy || state.reconfiguring;
@@ -160,7 +161,7 @@ export function ZonesPage() {
   );
 
   useEffect(() => {
-    if (locked || !cal || savedCleanIds.length === 0) {
+    if (autoMode || locked || !cal || savedCleanIds.length === 0) {
       setPreviewRoute(null);
       setPreviewError(null);
       setPreviewLoading(false);
@@ -188,7 +189,7 @@ export function ZonesPage() {
       window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savedGeomKey, cal?.updated_at, locked, savedCleanIds.join("|")]);
+  }, [savedGeomKey, cal?.updated_at, locked, savedCleanIds.join("|"), autoMode]);
 
   const routePixels = useMemo(
     () => (previewRoute && cal ? buildFloorRoute(previewRoute, cal) : null),
@@ -902,7 +903,16 @@ export function ZonesPage() {
               {previewLoading && <Loader2 size={18} className="spin muted-icon" />}
             </div>
 
-            {savedCleanIds.length === 0 ? (
+            {autoMode ? (
+              <div className="inline-alert info compact">
+                <Info size={16} />
+                <span>
+                  Estrategia <strong>AUTO supervisado</strong>: las zonas de limpieza son de referencia y no generan una
+                  ruta. Las <strong>zonas de evitar</strong> se vigilan durante la limpieza AUTO: si la barredora se
+                  acerca, la app envía izquierda/derecha/atrás para alejarla.
+                </span>
+              </div>
+            ) : savedCleanIds.length === 0 ? (
               <div className="planning-row muted">
                 <Info size={17} />
                 <span>Dibuja y guarda al menos una zona de limpieza para calcular la ruta.</span>

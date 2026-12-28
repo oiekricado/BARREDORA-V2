@@ -21,8 +21,9 @@ services:
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       APP_TIMEZONE: "${APP_TIMEZONE:-America/Mexico_City}"
       TZ: "${APP_TIMEZONE:-America/Mexico_City}"
-      CAMERA_WIDTH: "${CAMERA_WIDTH:-960}"
-      CAMERA_HEIGHT: "${CAMERA_HEIGHT:-540}"
+      CAMERA_WIDTH: "${CAMERA_WIDTH:-1280}"
+      CAMERA_HEIGHT: "${CAMERA_HEIGHT:-720}"
+      # sim | 0 | rtsp://...
       CAMERA_SOURCE: "${CAMERA_SOURCE:-0}"
       CAMERA_FPS: "${CAMERA_FPS:-8}"
       IR_BACKEND: "${IR_BACKEND:-sim}"
@@ -34,6 +35,9 @@ services:
       IDLE_SLEEP_AFTER_S: "${IDLE_SLEEP_AFTER_S:-30}"
       SCHEDULE_PREWAKE_S: "${SCHEDULE_PREWAKE_S:-25}"
       CV2_NUM_THREADS: "${CV2_NUM_THREADS:-1}"
+      CLEANING_MODE: "${CLEANING_MODE:-auto_guard}"
+      AUTO_CLEAN_DURATION_MIN: "${AUTO_CLEAN_DURATION_MIN:-20}"
+      GUARD_MARGIN_M: "${GUARD_MARGIN_M:-0.20}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"
     volumes:
       - barredora_data:/app/data
