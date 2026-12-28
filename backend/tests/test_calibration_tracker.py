@@ -136,6 +136,25 @@ def test_tracker_holds_pose_briefly_to_avoid_flicker():
     assert lost.detected is False and lost.pose is not None
 
 
+def test_tracker_predicts_pose_during_brief_loss_when_moving_fast():
+    sim = SimWorld(marker_id=0, forward_step=0.20, step_duration_s=0.2)
+    cal = sim_calibration()
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=10, hold_seconds=0.6)
+    now = time.monotonic()
+    first = tracker.detect(sim.render(now), cal, now)
+    assert first.detected and first.pose is not None
+    sim.command("forward", now + 0.01)
+    moving = tracker.detect(sim.render(now + 0.11), cal, now + 0.11)
+    assert moving.detected and moving.pose is not None
+    blank = np.full((540, 960, 3), 240, dtype=np.uint8)
+    held = tracker.detect(blank, cal, now + 0.21)
+    assert held.detected and held.method == "hold" and held.pose is not None
+    # Se extrapola el movimiento (~0.9 m/s durante 0.1 s) en vez de congelar la pose.
+    assert held.pose.x > moving.pose.x + 0.05
+    assert held.pose.y == pytest.approx(moving.pose.y, abs=0.02)
+    assert tracker._vx > 0.7
+
+
 def test_tracker_min_px_hysteresis_after_recent_detection():
     sim = SimWorld(marker_id=0)
     cal = sim_calibration()

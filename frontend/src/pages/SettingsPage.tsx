@@ -360,7 +360,10 @@ export function SettingsPage() {
               value={form.camera_fps}
               onChange={(event) => updateNumber("camera_fps", event.target.value)}
             />
-            <span className="field-help">6–8 fps es suficiente para seguir el ArUco y ahorra CPU en el servidor.</span>
+            <span className="field-help">
+              6–8 fps ahorra CPU en el servidor. Si la barredora va rápida y pierde el marcador, usa
+              10–12 fps y comprueba que el panel mantenga esos fps.
+            </span>
           </div>
           <div className="form-field">
             <span className="field-label">Resolución de trabajo actual</span>

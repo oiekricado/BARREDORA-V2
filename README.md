@@ -288,7 +288,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 41 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
+cd backend && pytest -q          # 42 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -481,6 +481,20 @@ Consejos para que el marcador se detecte cuando la barredora está lejos:
 - Con más resolución quizá quieras bajar `camera_fps` a 5–6 para no cargar al servidor; la
   hibernación por inactividad sigue funcionando igual.
 
+Si la barredora va muy rápida y el marcador se pierde por movimiento:
+
+- La captura USB pide **MJPG a 15 fps** aunque el procesamiento sea de 8 fps: así la cámara acorta
+  la exposición y el marcador sale menos borroso. Sube **FPS de procesamiento** a **10–12** si el
+  servidor aguanta y comprueba que el panel mantenga esos fps.
+- El tracker estima la velocidad del robot y **predice su pose** en huecos breves de detección
+  (hasta 0.4 s de extrapolación dentro de la ventana de gracia de 0.6 s), y centra el ROI de
+  reenganche en la posición prevista; también se realza el contraste/enfoque para combatir el
+  desenfoque de movimiento.
+- En Configuración → Marcador ArUco puedes subir **Suavizado de pose** a **0.70–0.80** si la pose
+  se queda atrás al girar o avanzar rápido (menos retraso, algo más de ruido).
+- Si el robot tiene un modo de velocidad más lento/eco en su mando o app, úsalo: la app no puede
+  cambiar la velocidad interna de la función AUTO, solo mejorar el seguimiento y la guardia.
+
 ## Control IR: Smart Life / Home Assistant / ESP32
 
 ### Opción A — Home Assistant (reutiliza tu control IR de Smart Life)
@@ -590,8 +604,9 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 - **Frontend**: React 18, TypeScript, Vite 5, React Router y lucide-react. CSS propio (sin framework
   de UI) con tema oscuro, responsive y PWA.
 - **Pruebas backend**: `pytest` cubre homografía/calibración, tracker ArUco sobre la cámara
-  simulada (marcador pequeño/lejano, histéresis, retención anti-parpadeo y ROI sin reescalar el
-  frame completo), planificador (franjas, obstáculos, zonas cóncavas, A*), adaptadores Home
+  simulada (marcador pequeño/lejano, histéresis, retención anti-parpadeo con predicción de
+  velocidad y ROI sin reescalar el frame completo), planificador (franjas, obstáculos, zonas
+  cóncavas, A*), adaptadores Home
   Assistant y ESP32 con transportes simulados, pasarela/cooldown, motor de
   misión por ruta (pausa por pérdida del marcador, aborto, auto-dock), **misión AUTO supervisada**
   (guardia que solo envía giros/retroceso cerca de zonas de evitar, pausa/reanudación, finalización
@@ -625,7 +640,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 41 pruebas pytest
+│   ├── tests/               # 42 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

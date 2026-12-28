@@ -12,6 +12,9 @@ from .calibration import Calibration
 from .geometry import normalize_deg
 
 ARUCO_DICTIONARY_NAME = "DICT_4X4_50"
+MAX_TRACK_SPEED_MPS = 1.5
+MAX_TRACK_YAW_DPS = 540.0
+PREDICTION_HORIZON_S = 0.4
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,13 @@ class ArucoTracker:
         # marcador desaparece (antes se reescalaba el frame completo en cada
         # intento, hundiendo los FPS en servidores modestos).
         self._last_center_px: tuple[float, float] | None = None
+        # Velocidad estimada en coordenadas del piso para predecir la pose en
+        # huecos breves de detección (barredora rápida) y centrar el ROI.
+        self._vx = 0.0
+        self._vy = 0.0
+        self._vyaw = 0.0
+        self._velocity_ready = False
+        self._was_holding = False
         self.last_detection_path: str = "none"
 
     def reset(self) -> None:
@@ -134,6 +144,11 @@ class ArucoTracker:
         self._last_raw = None
         self._last_seen = None
         self._last_center_px = None
+        self._vx = 0.0
+        self._vy = 0.0
+        self._vyaw = 0.0
+        self._velocity_ready = False
+        self._was_holding = False
         self.last_detection_path = "none"
 
     # ------------------------------------------------------------------ detección
@@ -214,7 +229,37 @@ class ArucoTracker:
         """Realza contraste local y bordes para marcadores pequeños o borrosos."""
         enhanced = self._clahe.apply(gray)
         blurred = cv2.GaussianBlur(enhanced, (0, 0), 1.0)
-        return cv2.addWeighted(enhanced, 1.6, blurred, -0.6, 0)
+        # Enfoque algo fuerte: ayuda con desenfoque de movimiento de la
+        # barredora cuando va rápida.
+        return cv2.addWeighted(enhanced, 2.4, blurred, -1.4, 0)
+
+    def _predict_pose(self, age_s: float) -> Pose | None:
+        if self._pose is None:
+            return None
+        reach = max(0.0, min(float(age_s), PREDICTION_HORIZON_S))
+        return Pose(
+            x=self._pose.x + self._vx * reach,
+            y=self._pose.y + self._vy * reach,
+            yaw_deg=normalize_deg(self._pose.yaw_deg + self._vyaw * reach),
+        )
+
+    def _update_velocity(self, previous: Pose, current: Pose, dt: float) -> None:
+        if not (0.015 <= dt <= 1.0):
+            return
+        vx = (current.x - previous.x) / dt
+        vy = (current.y - previous.y) / dt
+        vyaw = normalize_deg(current.yaw_deg - previous.yaw_deg) / dt
+        speed = math.hypot(vx, vy)
+        if speed > MAX_TRACK_SPEED_MPS:
+            scale = MAX_TRACK_SPEED_MPS / speed
+            vx *= scale
+            vy *= scale
+        vyaw = max(-MAX_TRACK_YAW_DPS, min(MAX_TRACK_YAW_DPS, vyaw))
+        beta = 0.4 if self._velocity_ready else 1.0
+        self._vx += beta * (vx - self._vx)
+        self._vy += beta * (vy - self._vy)
+        self._vyaw += beta * (vyaw - self._vyaw)
+        self._velocity_ready = True
 
     def _effective_min_px(self, now: float) -> float:
         # Histéresis: si el marcador se estaba viendo hace poco, se aceptan
@@ -250,6 +295,13 @@ class ArucoTracker:
             )
             if self._last_center_px is not None and recent:
                 cx, cy = self._last_center_px
+                if self._last_seen is not None:
+                    predicted = self._predict_pose(now - self._last_seen)
+                    if predicted is not None:
+                        try:
+                            cx, cy = calibration.floor_to_pixel(predicted.x, predicted.y)
+                        except Exception:
+                            pass
                 half = int(max(96, min(192, 0.20 * max(width, height))))
                 x0 = int(max(0, round(cx - half)))
                 y0 = int(max(0, round(cy - half)))
@@ -295,24 +347,38 @@ class ArucoTracker:
         self._last_center_px = calibration.floor_to_pixel(raw_pose.x, raw_pose.y)
         self.last_detection_path = method
         previous = self._pose
+        last_seen_before = self._last_seen
+        held_before = self._was_holding
+        self._was_holding = False
         reacquired = (
             previous is None
-            or self._last_seen is None
-            or (now - self._last_seen) > self.reset_after_seconds
+            or last_seen_before is None
+            or (now - last_seen_before) > self.reset_after_seconds
         )
         if reacquired:
             smoothed = raw_pose
+            self._vx = 0.0
+            self._vy = 0.0
+            self._vyaw = 0.0
+            self._velocity_ready = False
         else:
             assert previous is not None
-            a = self.alpha
-            dx = raw_pose.x - previous.x
-            dy = raw_pose.y - previous.y
-            dyaw = normalize_deg(raw_pose.yaw_deg - previous.yaw_deg)
-            smoothed = Pose(
-                x=previous.x + a * dx,
-                y=previous.y + a * dy,
-                yaw_deg=normalize_deg(previous.yaw_deg + a * dyaw),
-            )
+            dt = max(0.0, now - float(last_seen_before))
+            if held_before:
+                # Tras un hueco breve, saltamos a la lectura real para no
+                # arrastrar el retraso del suavizado con la barredora rápida.
+                smoothed = raw_pose
+            else:
+                a = self.alpha
+                dx = raw_pose.x - previous.x
+                dy = raw_pose.y - previous.y
+                dyaw = normalize_deg(raw_pose.yaw_deg - previous.yaw_deg)
+                smoothed = Pose(
+                    x=previous.x + a * dx,
+                    y=previous.y + a * dy,
+                    yaw_deg=normalize_deg(previous.yaw_deg + a * dyaw),
+                )
+            self._update_velocity(previous, smoothed, dt)
 
         self._pose = smoothed
         self._last_raw = raw_pose
@@ -334,17 +400,27 @@ class ArucoTracker:
         if age > self.reset_after_seconds:
             self._pose = None
             self._last_raw = None
+            self._vx = 0.0
+            self._vy = 0.0
+            self._vyaw = 0.0
+            self._velocity_ready = False
+            self._was_holding = False
             return TrackerResult(False, None, None, self._last_seen, None, age)
         # Mantener la última pose durante un instante para absorber fallos
-        # aislados de detección (parpadeo) sin ocultar una pérdida real.
+        # aislados de detección (parpadeo) sin ocultar una pérdida real. En
+        # movimiento se extrapola con la velocidad estimada (con horizonte
+        # limitado) para no quedarse atrás con una barredora rápida.
         if age <= self.hold_seconds and self._pose is not None:
+            self._was_holding = True
+            predicted = self._predict_pose(age) or self._pose
             return TrackerResult(
                 True,
-                self._pose,
+                predicted,
                 self._last_raw,
                 self._last_seen,
                 None,
                 age,
                 "hold",
             )
+        self._was_holding = False
         return TrackerResult(False, self._pose, None, self._last_seen, None, age)

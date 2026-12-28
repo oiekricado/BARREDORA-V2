@@ -140,7 +140,13 @@ class CameraStream:
                 # (sin comprimir). Pedir MJPG antes de fijar tamaño/FPS permite
                 # 720p/1080p fluidos en la mayoría de cámaras; si no lo soporta,
                 # el driver simplemente lo ignora.
-                if camera_kind(self.source) == "webcam":
+                is_webcam = camera_kind(self.source) == "webcam"
+                # Capturamos a más FPS de los que procesamos: la cámara acorta
+                # la exposición y el desenfoque de movimiento cuando la
+                # barredora va rápida. El lector sigue descartando frames con
+                # grab() para emitir solo a self.fps.
+                capture_fps = max(float(self.fps), 15.0) if is_webcam else float(self.fps)
+                if is_webcam:
                     try:
                         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
                     except Exception:
@@ -148,7 +154,7 @@ class CameraStream:
                 try:
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                    cap.set(cv2.CAP_PROP_FPS, self.fps)
+                    cap.set(cv2.CAP_PROP_FPS, capture_fps)
                 except Exception:
                     pass
                 try:
@@ -158,9 +164,10 @@ class CameraStream:
                     raw_fourcc = int(cap.get(cv2.CAP_PROP_FOURCC) or 0)
                     fourcc = "".join(chr((raw_fourcc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
                     log.info(
-                        "Cámara abierta: solicitado %dx%d @ %.1f fps (lector), real %dx%d @ %.1f fps, formato %s",
+                        "Cámara abierta: %dx%d, captura %.1f fps, emisión %.1f fps, real %dx%d @ %.1f fps, formato %s",
                         self.width,
                         self.height,
+                        capture_fps,
                         self.fps,
                         actual_w,
                         actual_h,
