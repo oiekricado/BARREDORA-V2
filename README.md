@@ -55,8 +55,9 @@ puente ESP32 local).
   - **Puente ESP32 IR** por HTTP local, con firmware incluido para aprender los códigos RAW de tu
     mando y emitirlos sin nube.
 - **Visión robusta a distancia**: la hoja imprimible del marcador se genera de 8 a 18 cm (15 cm
-  por defecto) y el detector reintenta a 2× cuando el marcador es pequeño o está lejos. Con más
-  resolución de cámara (`CAMERA_WIDTH=1280`, `CAMERA_HEIGHT=720` o 1920×1080) se gana bastante
+  por defecto) y, si el marcador se pierde de cerca, el detector reintenta a 2× solo en un ROI
+  alrededor de su última posición (sin reescalar el frame completo, para no hundir los FPS). Con
+  más resolución de cámara (`CAMERA_WIDTH=1280`, `CAMERA_HEIGHT=720` o 1920×1080) se gana bastante
   alcance.
 - **Panel en tiempo real**: video MJPEG con overlay (zonas, ruta, robot, objetivo), pose, estado de
   la misión, cobertura, pausa/reanudar/cancelar, control manual tipo D-pad y **parada de
@@ -140,16 +141,19 @@ Pensado para servidores pequeños o compartidos:
 - **Misiones activas**: mientras una misión está en marcha o pausada, la hibernación nunca se
   activa, aunque cierres el navegador.
 - **Otras optimizaciones**: el lector de cámara descarta frames con `grab()` y solo decodifica a
-  `camera_fps × 1.25` (no a los 30 fps nativos); los JPEG se codifican bajo demanda y solo cuando
-  hay un stream o snapshot que los pide (con caché por frame); OpenCV usa 1 hilo por defecto
-  (`CV2_NUM_THREADS=1`). En Configuración → Ahorro de energía puedes ajustar el interruptor, los
-  segundos de espera y la anticipación de horarios.
+  `camera_fps × 1.25` (no a los 30 fps nativos); en webcams USB pide formato **MJPG** para que
+  720p/1080p no se saturen por ancho de banda USB; el overlay pinta las zonas por ROI y dibuja el
+  resto directamente (sin copias ni mezclas a pantalla completa por elemento); los JPEG se
+  codifican bajo demanda y solo cuando hay un stream o snapshot que los pide (con caché por frame);
+  OpenCV usa 1 hilo por defecto (`CV2_NUM_THREADS=1`). En Configuración → Ahorro de energía puedes
+  ajustar el interruptor, los segundos de espera y la anticipación de horarios.
 
-Recomendaciones según tu servidor: deja `camera_fps` en 5–6 si el CPU va justo, usa 960×540 (o
-640×360) y evita dejar el panel abierto en primer plano sin necesidad. Si consumes solo la API o
-el stream MJPEG sin el panel web, la hibernación se activará igualmente tras la inactividad;
-desactívala (`POWER_SAVE_ENABLED=false` o desde Configuración) o sondea `/api/state`
-periódicamente si necesitas la cámara siempre encendida.
+Recomendaciones según tu servidor: con un CPU modesto deja `camera_fps` en 6–8 y usa
+`CAMERA_WIDTH=1280`, `CAMERA_HEIGHT=720`; si el stream baja de 5 fps, prueba `camera_fps=6` o baja
+a 960×540 (con marcador de 18 cm). Evita dejar el panel abierto en primer plano sin necesidad. Si
+consumes solo la API o el stream MJPEG sin el panel web, la hibernación se activará igualmente
+tras la inactividad; desactívala (`POWER_SAVE_ENABLED=false` o desde Configuración) o sondea
+`/api/state` periódicamente si necesitas la cámara siempre encendida.
 
 ### Estrategias de limpieza: AUTO supervisado vs. Ruta por zonas
 
@@ -282,7 +286,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 38 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
+cd backend && pytest -q          # 39 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO supervisado, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -462,7 +466,9 @@ Consejos para que el marcador se detecte cuando la barredora está lejos:
 - Imprime el marcador **grande** (15 cm por defecto; 18 cm si cabe en la parte superior del robot) en
   papel mate, sin plástico brillante ni dobleces. El tamaño físico no afecta a las medidas.
 - Sube la resolución de la cámara a **1280×720** o **1920×1080** (`CAMERA_WIDTH`, `CAMERA_HEIGHT` en
-  Coolify). El marcador ocupa muchos más píxeles y el detector reintenta a 2× cuando no lo ve.
+  Coolify). El marcador ocupa muchos más píxeles y, si se pierde de cerca, el detector reintenta
+  a 2× en un ROI pequeño alrededor de su última posición. Comprueba el fps real en el panel; si el
+  servidor no da abasto a 1080p, quédate en 1280×720 con `camera_fps=6`.
 - En Configuración → Marcador ArUco baja **Tamaño mínimo en pantalla** a **10–12 px**.
 - Coloca la cámara lo más centrada y alta posible, sin recortar el recorrido de la barredora; si la
   imagen es muy ancha o tiene distorsión, mantén la cámara centrada.
@@ -612,7 +618,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 38 pruebas pytest
+│   ├── tests/               # 39 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

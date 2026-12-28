@@ -136,10 +136,37 @@ class CameraStream:
                     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 except Exception:
                     pass
+                # Las webcams USB entregan mucho menos ancho de banda en YUYV
+                # (sin comprimir). Pedir MJPG antes de fijar tamaño/FPS permite
+                # 720p/1080p fluidos en la mayoría de cámaras; si no lo soporta,
+                # el driver simplemente lo ignora.
+                if camera_kind(self.source) == "webcam":
+                    try:
+                        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    except Exception:
+                        pass
                 try:
                     cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
                     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
                     cap.set(cv2.CAP_PROP_FPS, self.fps)
+                except Exception:
+                    pass
+                try:
+                    actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                    actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                    actual_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                    raw_fourcc = int(cap.get(cv2.CAP_PROP_FOURCC) or 0)
+                    fourcc = "".join(chr((raw_fourcc >> (8 * i)) & 0xFF) for i in range(4)).strip("\x00 ")
+                    log.info(
+                        "Cámara abierta: solicitado %dx%d @ %.1f fps (lector), real %dx%d @ %.1f fps, formato %s",
+                        self.width,
+                        self.height,
+                        self.fps,
+                        actual_w,
+                        actual_h,
+                        actual_fps,
+                        fourcc or "?",
+                    )
                 except Exception:
                     pass
 

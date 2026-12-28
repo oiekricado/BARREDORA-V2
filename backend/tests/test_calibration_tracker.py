@@ -131,6 +131,34 @@ def test_tracker_detects_small_distant_marker():
     assert strict.detect(small, small_cal, time.monotonic()).detected is False
 
 
+def test_tracker_lost_marker_avoids_full_frame_upscale(monkeypatch):
+    """Sin marcador no se reescala el frame completo (evita caídas de FPS)."""
+    import app.tracker as tracker_module
+
+    calls: list[tuple[int, ...]] = []
+    real_resize = cv2.resize
+
+    def counting_resize(src, dsize, *args, **kwargs):
+        calls.append(tuple(src.shape[:2]))
+        return real_resize(src, dsize, *args, **kwargs)
+
+    monkeypatch.setattr(tracker_module.cv2, "resize", counting_resize)
+    sim = SimWorld(marker_id=0)
+    cal = sim_calibration()
+    blank = np.full((720, 1280, 3), 32, dtype=np.uint8)
+    big_cal = cal.scaled_to(1280, 720)
+    tracker = ArucoTracker(marker_id=0, smoothing_alpha=1.0, min_marker_px=12)
+    # Nunca se ha visto el marcador: no hay ROI que buscar ni reescalado masivo.
+    assert tracker.detect(blank, big_cal, time.monotonic()).detected is False
+    assert calls == []
+    # Tras una detección sí se permite el ROI 2x pequeño para reenganchar.
+    frame = cv2.resize(sim.render(time.monotonic()), (1280, 720), interpolation=cv2.INTER_LINEAR)
+    assert tracker.detect(frame, big_cal, time.monotonic()).detected is True
+    calls.clear()
+    assert tracker.detect(blank, big_cal, time.monotonic()).detected is False
+    assert len(calls) == 1 and calls[0][0] < 720 and calls[0][1] < 1280
+
+
 def test_marker_bitmap_is_black_and_white_square():
     img = generate_marker_bitmap(7, 120)
     assert img.shape == (120, 120)

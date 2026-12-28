@@ -32,6 +32,7 @@ class TrackerResult:
     last_seen: float | None
     marker_px: float | None
     age_s: float | None
+    method: str = "none"  # native | roi | none
 
 
 def get_aruco_dictionary() -> cv2.aruco.Dictionary:
@@ -89,11 +90,20 @@ class ArucoTracker:
         self._pose: Pose | None = None
         self._last_raw: Pose | None = None
         self._last_seen: float | None = None
+        # Reenganche eficiente de marcadores pequeños/lejanos: si la detección
+        # nativa falla, se reintenta con un ROI 2x alrededor de la última
+        # posición conocida. Es barato y no bloquea el bucle de cámara cuando el
+        # marcador desaparece (antes se reescalaba el frame completo en cada
+        # intento, hundiendo los FPS en servidores modestos).
+        self._last_center_px: tuple[float, float] | None = None
+        self.last_detection_path: str = "none"
 
     def reset(self) -> None:
         self._pose = None
         self._last_raw = None
         self._last_seen = None
+        self._last_center_px = None
+        self.last_detection_path = "none"
 
     # ------------------------------------------------------------------ detección
     def _extract_raw(
@@ -103,6 +113,7 @@ class ArucoTracker:
         calibration: Calibration,
         *,
         scale: float = 1.0,
+        offset: tuple[float, float] = (0.0, 0.0),
     ) -> tuple[Pose, float] | None:
         if ids is None or corners is None:
             return None
@@ -112,8 +123,9 @@ class ArucoTracker:
             return None
 
         best: tuple[float, np.ndarray] | None = None
+        offset_arr = np.asarray(offset, dtype=np.float64)
         for index in matches:
-            pts = np.asarray(corners[int(index)], dtype=np.float64).reshape(4, 2) / float(scale)
+            pts = np.asarray(corners[int(index)], dtype=np.float64).reshape(4, 2) / float(scale) + offset_arr
             side_a = float(np.linalg.norm(pts[1] - pts[0]))
             side_b = float(np.linalg.norm(pts[2] - pts[1]))
             side_c = float(np.linalg.norm(pts[3] - pts[2]))
@@ -146,33 +158,62 @@ class ArucoTracker:
             return None
         return Pose(x=cx, y=cy, yaw_deg=yaw), marker_px
 
+    def _try_detect(
+        self,
+        image: np.ndarray,
+        calibration: Calibration,
+        *,
+        scale: float = 1.0,
+        offset: tuple[float, float] = (0.0, 0.0),
+    ) -> tuple[Pose, float] | None:
+        try:
+            corners, ids, _rejected = self._detector.detectMarkers(image)
+        except cv2.error:
+            return None
+        candidate = self._extract_raw(corners, ids, calibration, scale=scale, offset=offset)
+        if candidate is None or candidate[1] < self.min_marker_px:
+            return None
+        return candidate
+
     def detect(self, frame_bgr: np.ndarray, calibration: Calibration | None, now: float) -> TrackerResult:
         if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0 or calibration is None:
             return self._miss(now)
 
         gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY) if frame_bgr.ndim == 3 else frame_bgr
+        height, width = gray.shape[:2]
         extracted: tuple[Pose, float] | None = None
-        # Primero a resolución nativa; si no aparece, reintenta con 2x (marcador
-        # lejano/pequeño). El coste extra solo se paga cuando no se detecta.
-        for scale in (1.0, 2.0):
-            try:
-                if scale == 1.0:
-                    corners, ids, _rejected = self._detector.detectMarkers(gray)
-                else:
-                    upscaled = cv2.resize(
-                        gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
+        method = "none"
+
+        # 1) Resolución nativa: camino normal cuando el marcador es suficientemente grande.
+        extracted = self._try_detect(gray, calibration, scale=1.0)
+        if extracted is not None:
+            method = "native"
+        else:
+            # 2) ROI 2x alrededor de la última posición conocida (marcador lejano).
+            #    Es pequeño y rápido, por lo que puede ejecutarse en cada frame.
+            if self._last_center_px is not None:
+                cx, cy = self._last_center_px
+                half = int(max(96, min(192, 0.20 * max(width, height))))
+                x0 = int(max(0, round(cx - half)))
+                y0 = int(max(0, round(cy - half)))
+                x1 = int(min(width, round(cx + half)))
+                y1 = int(min(height, round(cy + half)))
+                if (x1 - x0) >= 64 and (y1 - y0) >= 64:
+                    roi = gray[y0:y1, x0:x1]
+                    upscaled_roi = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                    extracted = self._try_detect(
+                        upscaled_roi, calibration, scale=2.0, offset=(float(x0), float(y0))
                     )
-                    corners, ids, _rejected = self._detector.detectMarkers(upscaled)
-            except cv2.error:
-                break
-            candidate = self._extract_raw(corners, ids, calibration, scale=scale)
-            if candidate is not None and candidate[1] >= self.min_marker_px:
-                extracted = candidate
-                break
+                    if extracted is not None:
+                        method = "roi"
+
         if extracted is None:
+            self.last_detection_path = "none"
             return self._miss(now)
 
         raw_pose, marker_px = extracted
+        self._last_center_px = calibration.floor_to_pixel(raw_pose.x, raw_pose.y)
+        self.last_detection_path = method
         previous = self._pose
         reacquired = (
             previous is None
@@ -203,6 +244,7 @@ class ArucoTracker:
             last_seen=self._last_seen,
             marker_px=float(marker_px),
             age_s=0.0,
+            method=method,
         )
 
     def _miss(self, now: float) -> TrackerResult:

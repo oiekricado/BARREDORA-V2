@@ -421,6 +421,7 @@ class Controller:
             "last_seen_mono": None,
             "last_tick_mono": None,
             "fps": 0.0,
+            "method": "none",
         }
         with self._frame_cond:
             self._last_raw_frame = None
@@ -735,6 +736,7 @@ class Controller:
                     "raw_pose": result.raw_pose.to_dict() if result.raw_pose else None,
                     "marker_px": round(result.marker_px, 2) if result.marker_px is not None else None,
                     "last_seen_mono": result.last_seen,
+                    "method": result.method,
                 }
             )
             settings = self.settings
@@ -960,6 +962,7 @@ class Controller:
                 "pose": telemetry.get("pose"),
                 "age_s": age_s,
                 "marker_px": telemetry.get("marker_px"),
+                "method": telemetry.get("method", "none"),
             },
             "adapter": {
                 "backend": settings.ir_backend,

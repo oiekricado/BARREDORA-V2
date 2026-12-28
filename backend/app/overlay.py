@@ -1,4 +1,10 @@
-"""Dibujo del overlay sobre el frame: zonas, ruta, base, robot y objetivo."""
+"""Dibujo del overlay sobre el frame: zonas, ruta, base, robot y objetivo.
+
+Optimizado para resoluciones altas (720p/1080p): las zonas se pintan solo en su
+rectángulo delimitador (ROI) y el resto de elementos se dibujan directamente
+sobre la imagen, sin copias ni mezclas a pantalla completa por elemento. Así el
+overlay no resta FPS al stream en servidores modestos.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +16,6 @@ import cv2
 import numpy as np
 
 from .calibration import Calibration
-from .geometry import centroid
 
 # Paleta BGR
 WHITE = (244, 244, 244)
@@ -22,6 +27,7 @@ BLUE = (250, 165, 96)  # #60a5fa
 RED = (80, 80, 239)  # #ef5050
 AMBER = (60, 176, 255)  # #ffb03c
 GRAY = (150, 150, 150)
+OUTLINE = (18, 22, 28)
 
 
 def _ascii(text: str) -> str:
@@ -67,7 +73,7 @@ def _label_pill(
     color: tuple[int, int, int] = WHITE,
     scale: float = 0.46,
 ) -> None:
-    """Etiqueta con fondo oscuro semitransparente para que se lea sobre el video."""
+    """Etiqueta con fondo oscuro semitransparente (solo se mezcla su pequeño ROI)."""
     font = cv2.FONT_HERSHEY_SIMPLEX
     thickness = 1
     (tw, th), _base = cv2.getTextSize(text, font, scale, thickness)
@@ -77,9 +83,10 @@ def _label_pill(
     y0 = int(max(4, min(h - th - 2 * pad_y - 4, y - th - 2 * pad_y)))
     x1 = x0 + tw + 2 * pad_x
     y1 = y0 + th + 2 * pad_y
-    roi = img[y0:y1, x0:x1].astype(np.float32)
-    bg = np.array([18.0, 22.0, 28.0], dtype=np.float32)
-    img[y0:y1, x0:x1] = np.clip(roi * 0.28 + bg * 0.72, 0, 255).astype(np.uint8)
+    roi = img[y0:y1, x0:x1]
+    tint = np.full_like(roi, (28, 22, 18))
+    blended = cv2.addWeighted(roi, 0.28, tint, 0.72, 0)
+    img[y0:y1, x0:x1] = blended
     cv2.putText(img, text, (x0 + pad_x, y1 - pad_y - 1), font, scale, color, thickness, cv2.LINE_AA)
 
 
@@ -126,31 +133,40 @@ def _draw_zone(img: np.ndarray, zone: dict[str, Any], calibration: Calibration) 
     color = RED if is_avoid else _hex_to_bgr(str(zone.get("color") or "#ff8a3d"), ORANGE)
     h, w = img.shape[:2]
 
-    mask = np.zeros((h, w), dtype=np.uint8)
-    cv2.fillPoly(mask, [pts], 255, cv2.LINE_AA)
-    tint = img.copy()
-    tint[mask > 0] = color
+    bx, by, bw, bh = cv2.boundingRect(pts)
+    pad = 3
+    x0, y0 = max(0, bx - pad), max(0, by - pad)
+    x1, y1 = min(w, bx + bw + pad), min(h, by + bh + pad)
+    if x1 <= x0 or y1 <= y0:
+        return
+    roi = img[y0:y1, x0:x1]
+    pts_roi = pts - np.array([x0, y0], dtype=np.int32)
+    mask = np.zeros((y1 - y0, x1 - x0), dtype=np.uint8)
+    cv2.fillPoly(mask, [pts_roi], 255, cv2.LINE_AA)
+    inside = mask > 0
+    if not np.any(inside):
+        return
+
     alpha = 0.30 if is_avoid else 0.12
-    blended = cv2.addWeighted(img, 1.0 - alpha, tint, alpha, 0)
-    img[mask > 0] = blended[mask > 0]
+    tint = np.full_like(roi, color)
+    blended = cv2.addWeighted(roi, 1.0 - alpha, tint, alpha, 0)
+    roi[inside] = blended[inside]
 
     if is_avoid:
-        x, y, bw, bh = cv2.boundingRect(pts)
-        pattern = img.copy()
+        pattern = roi.copy()
         span = max(bw, bh)
-        step = 14
-        for offset in range(-bh, bw + bh, step):
-            cv2.line(pattern, (x + offset, y + bh), (x + offset + span, y - 0), RED, 1, cv2.LINE_AA)
-        blended2 = cv2.addWeighted(img, 0.70, pattern, 0.30, 0)
-        img[mask > 0] = blended2[mask > 0]
+        for offset in range(-bh, bw + bh, 14):
+            p1 = (bx - x0 + offset, by + bh - y0)
+            p2 = (bx - x0 + offset + span, by - y0)
+            cv2.line(pattern, p1, p2, RED, 1, cv2.LINE_AA)
+        blended2 = cv2.addWeighted(roi, 0.74, pattern, 0.26, 0)
+        roi[inside] = blended2[inside]
 
-    border = color if not is_avoid else RED
     cv2.polylines(img, [pts], True, BLACK, 4, cv2.LINE_AA)
-    cv2.polylines(img, [pts], True, border, 2, cv2.LINE_AA)
+    cv2.polylines(img, [pts], True, color if not is_avoid else RED, 2, cv2.LINE_AA)
 
     text = _ascii(f"Evitar - {zone.get('name') or 'Zona'}" if is_avoid else str(zone.get("name") or "Zona"))
     scale = max(0.42, min(0.54, w / 1900.0))
-    bx, by, _bw, _bh = cv2.boundingRect(pts)
     _label_pill(
         img,
         text,
@@ -162,20 +178,19 @@ def _draw_zone(img: np.ndarray, zone: dict[str, Any], calibration: Calibration) 
 
 
 def _draw_connectors(img: np.ndarray, route: dict[str, Any], calibration: Calibration) -> None:
-    layer = img.copy()
-    any_drawn = False
     for idx, conn in enumerate(route.get("connectors") or []):
         if len(conn) < 2:
             continue
         floor_pts = [(float(p["x"]), float(p["y"])) for p in conn]
         pixels = [(float(x), float(y)) for x, y in calibration.transform_floor_to_pixels(floor_pts)]
-        _dashed_polyline(layer, pixels, BLUE, 2, dash=8.0, gap=7.0, offset=idx * 3.0)
-        any_drawn = True
-    if any_drawn:
-        blended = cv2.addWeighted(img, 0.45, layer, 0.55, 0)
-        # Solo aplicamos la mezcla donde se dibujó algo (diferencia con el original).
-        diff = cv2.absdiff(layer, img).max(axis=2) > 0
-        img[diff] = blended[diff]
+        _dashed_polyline(img, pixels, BLUE, 2, dash=8.0, gap=7.0, offset=idx * 3.0)
+
+
+def _zone_color(route: dict[str, Any], zone_id: Any, fallback: str) -> str:
+    for zone in route.get("zones") or []:
+        if str(zone.get("id")) == str(zone_id):
+            return str(zone.get("color") or fallback)
+    return fallback
 
 
 def _draw_route(
@@ -188,20 +203,17 @@ def _draw_route(
     target: tuple[float, float] | None,
     now: float,
 ) -> None:
-    h, w = img.shape[:2]
     _draw_connectors(img, route, calibration)
 
     # Punto de inicio de la ruta.
     start = route.get("start")
     if start:
         sx, sy = calibration.floor_to_pixel(float(start["x"]), float(start["y"]))
-        cv2.circle(img, (int(round(sx)), int(round(sy))), 6, BLACK, -1, cv2.LINE_AA)
-        cv2.circle(img, (int(round(sx)), int(round(sy))), 4, WHITE, -1, cv2.LINE_AA)
+        center = (int(round(sx)), int(round(sy)))
+        cv2.circle(img, center, 6, BLACK, -1, cv2.LINE_AA)
+        cv2.circle(img, center, 4, WHITE, -1, cv2.LINE_AA)
 
-    segments = route.get("lane_segments") or []
-    outline = img.copy()
-    color_layer = img.copy()
-    for idx, seg in enumerate(segments):
+    for idx, seg in enumerate(route.get("lane_segments") or []):
         p1 = calibration.floor_to_pixel(float(seg["x1"]), float(seg["y1"]))
         p2 = calibration.floor_to_pixel(float(seg["x2"]), float(seg["y2"]))
         a = (int(round(p1[0])), int(round(p1[1])))
@@ -215,18 +227,11 @@ def _draw_route(
         else:
             color = _hex_to_bgr(str(_zone_color(route, seg.get("zone_id"), "#ffb03c")), AMBER)
             thickness = 3
-        cv2.line(outline, a, b, (18, 22, 28), thickness + 4, cv2.LINE_AA)
-        cv2.line(color_layer, a, b, color, thickness, cv2.LINE_AA)
+        cv2.line(img, a, b, OUTLINE, thickness + 4, cv2.LINE_AA)
+        cv2.line(img, a, b, color, thickness, cv2.LINE_AA)
         for pt in (a, b):
-            cv2.circle(outline, pt, 5, (18, 22, 28), -1, cv2.LINE_AA)
-            cv2.circle(color_layer, pt, 3, color, -1, cv2.LINE_AA)
-
-    # Mezclar contorno + color con transparencia.
-    alpha = 0.88 if is_active else 0.82
-    blended = cv2.addWeighted(color_layer, alpha, outline, 1.0 - alpha, 0)
-    # Aplicar solo en las zonas pintadas (donde color_layer difiere del original).
-    diff = cv2.absdiff(color_layer, img).max(axis=2) > 0
-    img[diff] = blended[diff]
+            cv2.circle(img, pt, 5, OUTLINE, -1, cv2.LINE_AA)
+            cv2.circle(img, pt, 3, color, -1, cv2.LINE_AA)
 
     # Objetivo actual de la misión.
     if is_active and target is not None:
@@ -241,13 +246,6 @@ def _draw_route(
         cv2.circle(img, center, 3, ORANGE, -1, cv2.LINE_AA)
 
 
-def _zone_color(route: dict[str, Any], zone_id: Any, fallback: str) -> str:
-    for zone in route.get("zones") or []:
-        if str(zone.get("id")) == str(zone_id):
-            return str(zone.get("color") or fallback)
-    return fallback
-
-
 def _draw_dock(img: np.ndarray, dock: tuple[float, float, float], calibration: Calibration, robot_radius_m: float) -> None:
     try:
         px, py = calibration.floor_to_pixel(float(dock[0]), float(dock[1]))
@@ -256,19 +254,14 @@ def _draw_dock(img: np.ndarray, dock: tuple[float, float, float], calibration: C
         return
     radius = max(8, int(round(robot_radius_m * ppm)))
     center = (int(round(px)), int(round(py)))
-    overlay = img.copy()
-    cv2.circle(overlay, center, radius, TEAL, 2, cv2.LINE_AA)
-    # pequeños segmentos discontinuos
+    cv2.circle(img, center, radius, TEAL, 2, cv2.LINE_AA)
     for angle in range(0, 360, 30):
         rad = math.radians(angle)
         a = (int(round(px + math.cos(rad) * (radius + 4))), int(round(py + math.sin(rad) * (radius + 4))))
         b = (int(round(px + math.cos(rad) * (radius + 9))), int(round(py + math.sin(rad) * (radius + 9))))
-        cv2.line(overlay, a, b, TEAL, 2, cv2.LINE_AA)
-    cv2.circle(overlay, center, 3, TEAL, -1, cv2.LINE_AA)
-    _label(overlay, "BASE", (center[0] - 18, center[1] + radius + 22), TEAL, 0.42, 1)
-    blended = cv2.addWeighted(img, 0.35, overlay, 0.65, 0)
-    diff = cv2.absdiff(overlay, img).max(axis=2) > 0
-    img[diff] = blended[diff]
+        cv2.line(img, a, b, TEAL, 2, cv2.LINE_AA)
+    cv2.circle(img, center, 3, TEAL, -1, cv2.LINE_AA)
+    _label(img, "BASE", (center[0] - 18, center[1] + radius + 22), TEAL, 0.42, 1)
 
 
 def _draw_robot(
@@ -291,26 +284,18 @@ def _draw_robot(
     color = ORANGE if detected else GRAY
     arrow_color = WHITE if detected else (190, 190, 190)
 
-    overlay = img.copy()
     ring_r = int(round(radius + 5))
-    cv2.circle(overlay, center, ring_r, color, 2, cv2.LINE_AA)
+    cv2.circle(img, center, ring_r, color, 2, cv2.LINE_AA)
 
     # Flecha de orientación (desde el borde del robot hacia afuera).
     start = (int(round(px + fx * (radius * 0.85))), int(round(py + fy * (radius * 0.85))))
     end = (int(round(px + fx * (radius * 1.85))), int(round(py + fy * (radius * 1.85))))
-    cv2.arrowedLine(overlay, start, end, (18, 22, 28), 5, cv2.LINE_AA, tipLength=0.32)
-    cv2.arrowedLine(overlay, start, end, arrow_color, 3, cv2.LINE_AA, tipLength=0.32)
+    cv2.arrowedLine(img, start, end, OUTLINE, 5, cv2.LINE_AA, tipLength=0.32)
+    cv2.arrowedLine(img, start, end, arrow_color, 3, cv2.LINE_AA, tipLength=0.32)
 
     if not detected:
-        # Aro gris discontinuo para indicar pose antigua.
         for angle in range(0, 360, 24):
-            a0 = angle
-            a1 = angle + 12
-            cv2.ellipse(overlay, center, (ring_r, ring_r), 0, a0, a1, GRAY, 2, cv2.LINE_AA)
-
-    blended = cv2.addWeighted(img, 0.20, overlay, 0.80, 0)
-    diff = cv2.absdiff(overlay, img).max(axis=2) > 0
-    img[diff] = blended[diff]
+            cv2.ellipse(img, center, (ring_r, ring_r), 0, angle, angle + 12, GRAY, 2, cv2.LINE_AA)
 
 
 def render_overlay(
