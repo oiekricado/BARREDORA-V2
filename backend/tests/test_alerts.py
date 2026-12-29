@@ -74,7 +74,7 @@ def test_evolution_notifier_falls_back_to_legacy_payload():
         body = json.loads(request.content)
         calls.append(body)
         if "textMessage" not in body:
-            return httpx.Response(400, json={"message": "textMessage is required"})
+            return httpx.Response(400, json={"message": ["instance requires property \"textMessage\""]})
         return httpx.Response(201, json={"status": "success"})
 
     notifier = EvolutionNotifier(
@@ -94,6 +94,33 @@ def test_evolution_notifier_falls_back_to_legacy_payload():
         "number": "5215511111111",
         "textMessage": {"text": "Prueba legado"},
     }
+
+
+def test_evolution_notifier_does_not_mask_non_schema_400_with_legacy_retry():
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(
+            400,
+            json={"status": 400, "error": "Bad Request", "response": {"message": [["The number does not exist on WhatsApp"]]}},
+        )
+
+    notifier = EvolutionNotifier(
+        "https://evolution.example.com",
+        "key",
+        "barredora",
+        "3541248938",
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        result = notifier.send_text("Hola")
+    finally:
+        notifier.close()
+    assert result.ok is False and result.failed == 1
+    assert len(calls) == 1
+    assert "does not exist on WhatsApp" in result.detail
+    assert "textMessage" not in result.detail
 
 
 def test_evolution_notifier_reports_http_and_configuration_errors():

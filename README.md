@@ -311,7 +311,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 61 pruebas: geometría, ArUco, planificador, adaptadores, misiones, alertas, API y auth
+cd backend && pytest -q          # 62 pruebas: geometría, ArUco, planificador, adaptadores, misiones, alertas, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -597,8 +597,9 @@ Configuración en **Configuración → Alertas por WhatsApp (Evolution API)**:
 
 El mensaje incluye el motivo, el número y modo de la misión, el detalle, el tiempo transcurrido y la
 hora local según la zona horaria configurada. La última entrega puede consultarse en
-`GET /api/state` dentro de `alerts.last`. Si Evolution API responde con el formato antiguo
-(`textMessage.text`), la app reintenta automáticamente con ese formato.
+`GET /api/state` dentro de `alerts.last`. Si Evolution API pide explícitamente el formato antiguo
+(`textMessage`), la app reintenta con ese formato; otros errores 400 (por ejemplo un número sin
+código de país) se muestran tal cual sin enmascararlos con un reintento.
 
 Variables de entorno equivalentes: `EVOLUTION_ENABLED`, `EVOLUTION_URL`, `EVOLUTION_API_KEY`,
 `EVOLUTION_INSTANCE`, `EVOLUTION_RECIPIENTS`. Desde la interfaz también se pueden editar y guardar en
@@ -700,7 +701,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 61 pruebas pytest
+│   ├── tests/               # 62 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

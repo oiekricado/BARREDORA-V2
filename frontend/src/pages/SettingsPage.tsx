@@ -1307,8 +1307,8 @@ export function SettingsPage() {
               onChange={(event) => update("evolution_recipients", event.target.value)}
             />
             <span className="field-help">
-              Uno o varios números separados por coma, con código de país (ej. 521...). También acepta IDs de grupo
-              (@g.us).
+              Uno o varios números separados por coma, con código de país (México 521..., Argentina 549...). Sin código
+              de país Evolution API suele responder 400. También acepta IDs de grupo (@g.us).
             </span>
           </div>
         </div>

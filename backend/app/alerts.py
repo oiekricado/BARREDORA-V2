@@ -167,6 +167,10 @@ class EvolutionNotifier:
     def _endpoint(self) -> str:
         return f"{self.base_url}/message/sendText/{quote(self.instance, safe='')}"
 
+    @staticmethod
+    def _response_snippet(response: httpx.Response) -> str:
+        return (response.text or "").strip().replace("\n", " ")[:220]
+
     def _send_one(self, recipient: str, text: str) -> tuple[bool, str]:
         url = self._endpoint()
         headers = {"apikey": self.api_key}
@@ -174,18 +178,29 @@ class EvolutionNotifier:
         try:
             response = self._client.post(url, headers=headers, json=payload)
             if response.status_code in (400, 422):
-                # Compatibilidad con versiones antiguas de Evolution API.
-                response = self._client.post(
-                    url,
-                    headers=headers,
-                    json={"number": recipient, "textMessage": {"text": text}},
-                )
+                snippet = self._response_snippet(response)
+                # Solo reintentar con el formato legado si la API pide
+                # explícitamente `textMessage`; otros 400 (número inválido,
+                # instancia inexistente, etc.) deben mostrar el error real.
+                if "textmessage" in snippet.lower():
+                    legacy = self._client.post(
+                        url,
+                        headers=headers,
+                        json={"number": recipient, "textMessage": {"text": text}},
+                    )
+                    if legacy.status_code < 400:
+                        return True, ""
+                    legacy_snippet = self._response_snippet(legacy)
+                    return False, (
+                        f"Evolution API respondió {response.status_code}: {snippet}"
+                        f" · reintento textMessage → {legacy.status_code}: {legacy_snippet}"
+                    )
         except httpx.TimeoutException:
             return False, "Evolution API no respondió a tiempo."
         except httpx.HTTPError as exc:
             return False, f"No se pudo conectar con Evolution API ({type(exc).__name__})."
         if response.status_code >= 400:
-            snippet = (response.text or "").strip().replace("\n", " ")[:180]
+            snippet = self._response_snippet(response)
             return False, (
                 f"Evolution API respondió {response.status_code}"
                 + (f": {snippet}" if snippet else "")
