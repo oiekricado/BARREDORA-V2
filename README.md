@@ -46,7 +46,8 @@ puente ESP32 local).
   guardia cuando la barredora se acerca a una **zona de evitar**, y al terminar el tiempo
   configurado envía volver a la base. La estrategia «Ruta por zonas» sigue disponible en
   Configuración. **Cancelar misión** envía la barredora a la base; la **parada de emergencia**
-  mantiene la pausa de seguridad.
+  mantiene la pausa de seguridad. También puedes iniciar sin que el marcador esté visible
+  (`allow_start_without_marker`, activado por defecto): la misión espera a detectarlo.
 - **Control en lazo cerrado con visión**: durante la misión la app compara la pose ArUco con el
   siguiente punto de la ruta y decide girar a izquierda/derecha o avanzar. Si el marcador se pierde
   más de un tiempo configurable, **pausa la misión y envía Play/Pausa**.
@@ -188,6 +189,19 @@ con su función **Punto (PIN)** (escena `spot`). Al iniciar/reanudar se envía `
 zonas de evitar, la pausa por marcador perdido y el regreso a la base funcionan igual. La duración
 se ajusta con **Duración de Punto** (`spot_clean_duration_min`, 5 min por defecto).
 
+**Iniciar sin ver el marcador (`allow_start_without_marker`)** — activado por defecto en
+**Configuración → Limpieza, navegación y seguridad → Permitir iniciar sin ver el marcador ArUco**.
+Si no se ve el marcador al pulsar iniciar:
+
+- AUTO y Punto arrancan normalmente y quedan como **«esperando marcador ArUco»**; no se pausan por
+  `lost_timeout_s` hasta que el marcador aparece por primera vez. La guardia de zonas de evitar se
+  activa en cuanto se detecta. Al terminar la duración, la misión completa y envía `dock` aunque
+  nunca haya visto el marcador.
+- Ruta calcula el recorrido **desde la base** y espera a detectar el marcador antes de enviar
+  comandos de conducción. Conviene usarlo solo con la barredora en la base.
+- Una vez visto el marcador, si se pierde más de `lost_timeout_s` se aplica la pausa de seguridad
+  normal. Si desactivas la opción, el botón de inicio vuelve a exigir el marcador visible.
+
 > Importante: esta estrategia necesita que las flechas del mando (o las escenas equivalentes)
 > **tengan efecto mientras la barredora está en modo AUTO**. En algunos robots las flechas solo
 > funcionan en pausa/reposo; si tu modelo las ignora durante AUTO, la guardia no podrá desviarlo y
@@ -295,7 +309,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 48 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO/Punto, API y auth
+cd backend && pytest -q          # 51 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO/Punto, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -593,6 +607,7 @@ Variables de entorno del servidor (ver `.env.example`):
 | `IR_BACKEND`, `HA_URL`, `HA_TOKEN`, `ESP32_URL`, `ESP32_TOKEN` | `sim`, vacíos | Valores iniciales de control IR. |
 | `HA_COMMANDS_JSON` | mapa de scripts | Mapa de comandos inicial en una línea JSON. |
 | `CLEANING_MODE` | `auto_guard` en Docker; `route` en código | Estrategia inicial: `auto_guard` (AUTO + guardia de zonas de evitar), `spot` (limpieza por punto/PIN) o `route` (ruta por franjas). |
+| `ALLOW_START_WITHOUT_MARKER` | `true` | Permite iniciar la misión aunque el marcador ArUco no esté visible; la misión espera a detectarlo. |
 | `AUTO_CLEAN_DURATION_MIN`, `SPOT_CLEAN_DURATION_MIN`, `GUARD_MARGIN_M` | `20`, `5`, `0.20` | Duración inicial de AUTO y de Punto (min) y margen de guardia (m) alrededor de zonas de evitar. |
 | `POWER_SAVE_ENABLED` | `true` | Hibernar cámara/detector sin actividad. |
 | `IDLE_SLEEP_AFTER_S` | `30` | Segundos sin actividad antes de hibernar. |
@@ -648,7 +663,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 48 pruebas pytest
+│   ├── tests/               # 51 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

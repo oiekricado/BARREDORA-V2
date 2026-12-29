@@ -1034,6 +1034,25 @@ export function SettingsPage() {
           </div>
         )}
 
+        <label className="switch-row compact">
+          <span>
+            <strong>Permitir iniciar sin ver el marcador ArUco</strong>
+            <small>
+              Si está activo, puedes iniciar AUTO, Punto o Ruta aunque el marcador no esté visible. La misión esperará a
+              detectarlo para vigilar zonas de evitar o conducir la ruta; si se pierde después de haberlo visto, se
+              pausa por seguridad. Desactívalo si prefieres exigir el marcador para arrancar.
+            </small>
+          </span>
+          <span className="switch">
+            <input
+              type="checkbox"
+              checked={form.allow_start_without_marker}
+              onChange={(event) => update("allow_start_without_marker", event.target.checked)}
+            />
+            <span className="switch-track" />
+          </span>
+        </label>
+
         <div className="field-grid two">
           <label className="switch-row compact">
             <span>

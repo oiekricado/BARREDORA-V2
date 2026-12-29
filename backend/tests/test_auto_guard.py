@@ -8,7 +8,7 @@ from app.adapters import BaseAdapter, CommandGateway
 from app.auto_mission import AutoGuardMission
 from app.config import Settings
 from app.db import Database
-from app.tracker import Pose
+from app.tracker import ArucoTracker, Pose, TrackerResult
 from tests.conftest import fast_sim_settings, wait_until
 
 AVOID = {"id": "planta", "name": "Planta", "type": "avoid", "color": "#ef4444", "points": [[3.8, 2.0], [4.6, 2.0], [4.6, 2.6], [3.8, 2.6]]}
@@ -35,7 +35,13 @@ class RecordingAdapter(BaseAdapter):
         self.calls.append(action)
 
 
-def make_engine(tmp_path: Path, *, auto_dock: bool = True, mode: str = "auto_guard"):
+def make_engine(
+    tmp_path: Path,
+    *,
+    auto_dock: bool = True,
+    mode: str = "auto_guard",
+    waiting_for_marker: bool = False,
+):
     settings = Settings(
         cleaning_mode=mode,
         auto_clean_duration_min=0.1,  # 6 s para la prueba
@@ -71,6 +77,7 @@ def make_engine(tmp_path: Path, *, auto_dock: bool = True, mode: str = "auto_gua
         started_mono=100.0,
         started_at="2026-01-01T10:00:00+00:00",
         mode=mode,
+        waiting_for_marker=waiting_for_marker,
     )
     return engine, gateway, adapter, clock, db, mission_id
 
@@ -183,6 +190,86 @@ def test_user_cancel_sends_dock_but_emergency_keeps_pause(tmp_path: Path):
     assert snap2["state"] == "aborted" and snap2["dock_status"] is None
     assert adapter2.calls[-1] == "pause"
     db2.close()
+
+
+def test_direct_mission_started_without_marker_waits_and_completes(tmp_path: Path):
+    engine, gateway, adapter, clock, db, _mid = make_engine(tmp_path, waiting_for_marker=True)
+    snap = engine.snapshot(100.1)
+    assert snap["state"] == "running" and snap["waiting_for_marker"] is True
+    assert "esperando marcador" in snap["message"].lower()
+    # Pasa más que lost_timeout sin marcador: no se pausa porque nunca se ha visto.
+    clock.t = 104.0
+    engine.tick(None, 104.0)
+    snap = engine.snapshot(104.1)
+    assert snap["state"] == "running" and snap["waiting_for_marker"] is True
+    assert adapter.calls == []
+    # Al agotarse la duración termina y envía dock aunque no haya habido marcador.
+    clock.t = 107.5
+    engine.tick(None, 107.5)
+    snap = engine.snapshot(107.6)
+    assert snap["state"] == "completed" and snap["dock_status"] == "sent"
+    assert adapter.calls[-1] == "dock"
+    db.close()
+
+    # Si se ve el marcador y luego se pierde, sí se aplica la pausa de seguridad.
+    engine2, _gw2, adapter2, clock2, db2, _mid2 = make_engine(tmp_path / "seen", waiting_for_marker=True)
+    clock2.t = 100.2
+    engine2.tick(Pose(1.0, 1.0, 0.0), 100.2)
+    snap2 = engine2.snapshot(100.3)
+    assert snap2["waiting_for_marker"] is False and "esperando marcador" not in snap2["message"].lower()
+    clock2.t = 102.0
+    engine2.tick(None, 102.0)
+    snap2 = engine2.snapshot(102.1)
+    assert snap2["state"] == "paused" and snap2["pause_reason"] == "marker_lost"
+    assert adapter2.calls[-1] == "pause"
+    db2.close()
+
+
+def test_controller_can_start_without_marker_and_toggle_requirement(controller, monkeypatch):
+    assert wait_until(lambda: controller.get_state()["tracking"]["detected"], timeout=4.0)
+
+    def fake_detect(self, frame, cal, now):
+        return TrackerResult(False, None, None, None, None, None)
+
+    monkeypatch.setattr(ArucoTracker, "detect", fake_detect)
+    controller.update_settings(
+        {
+            **fast_sim_settings(),
+            "cleaning_mode": "spot",
+            "spot_clean_duration_min": 0.05,
+            "allow_start_without_marker": True,
+            "auto_dock_on_complete": True,
+        }
+    )
+    assert wait_until(
+        lambda: not controller.get_state()["reconfiguring"]
+        and controller._tracker is not None
+        and not controller.get_state()["tracking"]["detected"],
+        timeout=4.0,
+    )
+
+    mission = controller.start_mission([], source="web")
+    assert mission["mode"] == "spot" and mission["state"] == "running"
+    assert mission["waiting_for_marker"] is True
+    assert wait_until(lambda: controller.get_state()["mission"]["state"] == "completed", timeout=8.0, interval=0.1)
+    st = controller.get_state()
+    mission_snap = st["mission"]
+    assert mission_snap is not None and mission_snap["dock_status"] == "sent"
+    log = st["command_log"]
+    assert any(e["action"] == "spot" and e["source"] == "mission" for e in log)
+    assert any(e["action"] == "dock" and e["source"] == "mission" for e in log)
+    assert not any(e["action"] == "pause" and e["source"] == "safety" for e in log)
+
+    # Con la opción desactivada vuelve a exigir el marcador para arrancar.
+    controller.update_settings({"cleaning_mode": "spot", "allow_start_without_marker": False})
+    assert wait_until(
+        lambda: not controller.get_state()["reconfiguring"]
+        and controller._tracker is not None
+        and not controller.get_state()["tracking"]["detected"],
+        timeout=4.0,
+    )
+    with pytest.raises(ValueError, match="No veo el marcador"):
+        controller.start_mission([], source="web")
 
 
 def test_controller_spot_starts_with_spot_and_completes(controller):

@@ -44,6 +44,7 @@ class MissionEngine:
         source: str = "web",
         started_mono: float | None = None,
         started_at: str | None = None,
+        waiting_for_marker: bool = False,
     ) -> None:
         self.id = int(mission_id)
         self.route = route
@@ -88,7 +89,10 @@ class MissionEngine:
 
         self._state = "running"
         self._pause_reason: str | None = None
-        self._message = "Misión en curso"
+        self._waiting_for_marker = bool(waiting_for_marker)
+        self._message = (
+            "Misión en espera del marcador ArUco" if self._waiting_for_marker else "Misión en curso"
+        )
         self._waypoint_index = 0
         self._lanes_done = 0
         self._coverage_done_m = 0.0
@@ -206,6 +210,7 @@ class MissionEngine:
                 "target": target,
                 "auto_dock": self.settings.auto_dock_on_complete,
                 "dock_status": self._dock_status,
+                "waiting_for_marker": self._waiting_for_marker,
                 "last_action": self._last_action,
                 "last_error": self._last_error,
             }
@@ -281,11 +286,14 @@ class MissionEngine:
         with self._lock:
             if self._state != "paused":
                 raise ValueError("La misión no está pausada.")
-            if not pose_available:
+            if not pose_available and not self._waiting_for_marker:
                 raise ValueError("El marcador ArUco aún no es visible. Acerca la barredora a la cámara.")
             self._state = "running"
             self._pause_reason = None
-            self._message = "Misión reanudada"
+            self._waiting_for_marker = self._waiting_for_marker and not pose_available
+            self._message = (
+                "Misión en espera del marcador ArUco" if self._waiting_for_marker else "Misión reanudada"
+            )
             self._last_pose_mono = now_mono
             self._prev_pose = None
             self._last_error = None
@@ -331,16 +339,17 @@ class MissionEngine:
     def tick(self, pose: Pose | None, now_mono: float | None = None) -> None:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)
 
-        # 1) Sin marcador: contar tiempo y pausar si se supera el timeout.
+        # 1) Sin marcador: si la misión se inició sin verlo, espera sin pausar.
+        #    Una vez visto, cuenta el tiempo y pausa si se supera el timeout.
         if pose is None:
             with self._lock:
                 if self._state != "running":
                     return
                 self._prev_pose = None
-                if (now_mono - self._last_pose_mono) >= self.settings.lost_timeout_s:
-                    should_pause = True
-                else:
+                if self._waiting_for_marker:
                     should_pause = False
+                else:
+                    should_pause = (now_mono - self._last_pose_mono) >= self.settings.lost_timeout_s
             if should_pause:
                 self.pause_for_lost_marker(now_mono)
             return
@@ -352,6 +361,9 @@ class MissionEngine:
         with self._lock:
             if self._state != "running":
                 return
+            if self._waiting_for_marker:
+                self._waiting_for_marker = False
+                self._message = "Misión en curso"
             self._last_pose_mono = now_mono
 
             if self._prev_pose is not None:

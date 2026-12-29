@@ -1248,18 +1248,27 @@ class Controller:
                 db = self.db
             if calibration is None:
                 raise ValueError("Primero calibra la cámara en Ajustes → Cámara y calibración.")
-            if not detected or not isinstance(pose, dict):
+            pose_available = detected and isinstance(pose, dict)
+            if not pose_available and not settings.allow_start_without_marker:
                 raise ValueError(
                     "No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara e inténtalo de nuevo."
                 )
+            waiting_for_marker = not pose_available
             if settings.cleaning_mode in DIRECT_MODES:
                 assert gateway is not None
-                return self._start_auto_mission(zone_ids, source, settings, gateway, db)
+                return self._start_auto_mission(
+                    zone_ids,
+                    source,
+                    settings,
+                    gateway,
+                    db,
+                    waiting_for_marker=waiting_for_marker,
+                )
             if not zone_ids:
                 raise ValueError("Selecciona al menos una zona de limpieza.")
-            # Planificar desde la pose actual.
+            # Planificar desde la pose actual o, si no se ve el marcador, desde la base.
             route = self._plan_route([str(z) for z in zone_ids])
-            route["start_source"] = "robot"
+            route["start_source"] = route.get("start_source", "robot")
             now_mono = time.monotonic()
             started_at = utc_now_iso()
             mission_id = db.create_mission(
@@ -1296,17 +1305,19 @@ class Controller:
                 source=source,
                 started_mono=now_mono,
                 started_at=started_at,
+                waiting_for_marker=waiting_for_marker,
             )
             with self._lock:
                 self._mission = engine
                 self._preview_route = None
             log.info(
-                "Misión #%s iniciada (%s): %s zonas, %s m, %s franjas.",
+                "Misión #%s iniciada (%s): %s zonas, %s m, %s franjas.%s",
                 mission_id,
                 source,
                 route["stats"].get("zones"),
                 route["stats"].get("distance_m"),
                 route["stats"].get("lanes"),
+                " En espera del marcador ArUco." if waiting_for_marker else "",
             )
             return engine.snapshot(now_mono)
 
@@ -1317,6 +1328,8 @@ class Controller:
         settings: Settings,
         gateway: CommandGateway,
         db: Database,
+        *,
+        waiting_for_marker: bool = False,
     ) -> dict[str, Any]:
         """Inicia una limpieza directa supervisada (AUTO o Punto, sin ruta)."""
         mode = settings.cleaning_mode if settings.cleaning_mode in DIRECT_MODES else "auto_guard"
@@ -1371,18 +1384,20 @@ class Controller:
             started_mono=now_mono,
             started_at=started_at,
             mode=mode,
+            waiting_for_marker=waiting_for_marker,
         )
         with self._lock:
             self._mission = engine
             self._preview_route = None
         duration_min = float(getattr(settings, meta["duration_setting"]))
         log.info(
-            "Misión #%s iniciada (%s): %s, %s s de duración, %s zonas de evitar.",
+            "Misión #%s iniciada (%s): %s, %s s de duración, %s zonas de evitar.%s",
             mission_id,
             source,
             meta["task"],
             int(duration_min * 60),
             engine.avoid_count,
+            " En espera del marcador ArUco." if waiting_for_marker else "",
         )
         return engine.snapshot(now_mono)
 

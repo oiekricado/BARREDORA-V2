@@ -62,7 +62,7 @@ def make_route() -> dict:
     }
 
 
-def build_engine(tmp_path: Path, *, settings: Settings | None = None):
+def build_engine(tmp_path: Path, *, settings: Settings | None = None, waiting_for_marker: bool = False):
     db = Database(tmp_path / "test.db")
     clock = Clock()
     adapter = RecordingAdapter()
@@ -88,6 +88,7 @@ def build_engine(tmp_path: Path, *, settings: Settings | None = None):
         source="test",
         started_mono=100.0,
         started_at="2026-01-01T10:00:00+00:00",
+        waiting_for_marker=waiting_for_marker,
     )
     return engine, gateway, adapter, clock, db, mission_id
 
@@ -192,6 +193,20 @@ def test_mission_pause_abort_and_emergency_commands(tmp_path: Path):
     assert engine.abort("otra vez") is False
     history = db.list_missions(limit=1)[0]
     assert history["status"] == "aborted"
+    db.close()
+
+
+def test_mission_started_without_marker_waits_then_drives_when_seen(tmp_path: Path):
+    engine, gateway, adapter, clock, db, _mission_id = build_engine(tmp_path, waiting_for_marker=True)
+    assert engine.snapshot(100.1)["waiting_for_marker"] is True
+    tick(engine, gateway, clock, None, 102.0)  # supera lost_timeout sin haberlo visto
+    snap = engine.snapshot(102.1)
+    assert snap["state"] == "running" and snap["waiting_for_marker"] is True
+    assert adapter.calls == []
+    tick(engine, gateway, clock, Pose(2.0, 1.0, 0.0), 103.0)
+    snap = engine.snapshot(103.1)
+    assert snap["waiting_for_marker"] is False
+    assert adapter.calls and adapter.calls[-1] in ("forward", "turn_left", "turn_right")
     db.close()
 
 

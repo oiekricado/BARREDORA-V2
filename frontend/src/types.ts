@@ -152,6 +152,7 @@ export interface MissionState {
   target: { x: number; y: number } | null;
   auto_dock: boolean;
   dock_status: string | null;
+  waiting_for_marker?: boolean;
   last_action: string | null;
   last_error: string | null;
   // Campos extra de las estrategias supervisadas (AUTO y Punto)
@@ -245,6 +246,7 @@ export interface SettingsData {
   esp32_token: string;
   command_cooldown_s: number;
   pause_before_mission: boolean;
+  allow_start_without_marker: boolean;
   cleaning_mode: "route" | "auto_guard" | "spot";
   auto_clean_duration_min: number;
   spot_clean_duration_min: number;

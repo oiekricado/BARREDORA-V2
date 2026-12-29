@@ -93,6 +93,7 @@ class Settings(BaseModel):
     esp32_token: str = Field(default="", max_length=500)
     command_cooldown_s: float = Field(default=0.25, ge=0.0, le=30.0)
     pause_before_mission: bool = True
+    allow_start_without_marker: bool = True
 
     # Estrategia de limpieza
     cleaning_mode: Literal["route", "auto_guard", "spot"] = "route"
@@ -240,6 +241,10 @@ def initial_settings(env: EnvConfig) -> Settings:
         "MARKER_ID": ("marker_id", int),
         "MARKER_OFFSET_DEG": ("marker_offset_deg", float),
         "COMMAND_COOLDOWN_S": ("command_cooldown_s", float),
+        "ALLOW_START_WITHOUT_MARKER": (
+            "allow_start_without_marker",
+            lambda value: str(value).strip().lower() in ("1", "true", "yes", "on", "si", "sí"),
+        ),
         "CLEANING_MODE": ("cleaning_mode", str),
         "AUTO_CLEAN_DURATION_MIN": ("auto_clean_duration_min", float),
         "SPOT_CLEAN_DURATION_MIN": ("spot_clean_duration_min", float),

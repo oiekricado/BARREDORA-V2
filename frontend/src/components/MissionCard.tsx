@@ -83,6 +83,7 @@ function ActiveMission({
 }) {
   const running = mission.state === "running";
   const markerLost = mission.pause_reason === "marker_lost";
+  const canResume = markerDetected || Boolean(mission.waiting_for_marker);
   return (
     <div className="mission-active">
       <div className="mission-progress-head">
@@ -183,8 +184,8 @@ function ActiveMission({
           <button
             className="btn btn-primary btn-lg"
             onClick={onResume}
-            disabled={pendingAction !== null || !markerDetected}
-            title={!markerDetected ? "El marcador ArUco debe ser visible para reanudar" : undefined}
+            disabled={pendingAction !== null || !canResume}
+            title={!canResume ? "El marcador ArUco debe ser visible para reanudar" : undefined}
           >
             {pendingAction === "resume" ? <Loader2 size={18} className="spin" /> : <Play size={18} />}
             Reanudar
@@ -195,7 +196,7 @@ function ActiveMission({
           Cancelar y volver a la base
         </button>
       </div>
-      {!running && !markerDetected && (
+      {!running && !canResume && (
         <p className="hint-line">
           <Crosshair size={14} /> Reanudar se habilita cuando el marcador vuelve a detectarse.
         </p>
@@ -226,6 +227,7 @@ function ActiveAutoMission({
 }) {
   const running = mission.state === "running";
   const markerLost = mission.pause_reason === "marker_lost";
+  const canResume = markerDetected || Boolean(mission.waiting_for_marker);
   const spot = mission.mode === "spot";
   const shortLabel = spot ? "Punto" : "AUTO";
   const taskLabel = spot ? "Limpieza por punto" : "AUTO supervisado";
@@ -335,8 +337,8 @@ function ActiveAutoMission({
           <button
             className="btn btn-primary btn-lg"
             onClick={onResume}
-            disabled={pendingAction !== null || !markerDetected}
-            title={!markerDetected ? "El marcador ArUco debe ser visible para reanudar" : undefined}
+            disabled={pendingAction !== null || !canResume}
+            title={!canResume ? "El marcador ArUco debe ser visible para reanudar" : undefined}
           >
             {pendingAction === "resume" ? <Loader2 size={18} className="spin" /> : <Play size={18} />}
             Reanudar
@@ -347,7 +349,7 @@ function ActiveAutoMission({
           Cancelar y volver a la base
         </button>
       </div>
-      {!running && !markerDetected && (
+      {!running && !canResume && (
         <p className="hint-line">
           <Crosshair size={14} /> Reanudar se habilita cuando el marcador vuelve a detectarse.
         </p>
@@ -527,7 +529,7 @@ export function MissionCard() {
   );
   const canStart =
     calibrated &&
-    state.tracking.detected &&
+    (state.tracking.detected || Boolean(settings.allow_start_without_marker)) &&
     state.adapter.ready &&
     !starting &&
     !state.busy &&
@@ -561,10 +563,15 @@ export function MissionCard() {
       const result = await startMission(ids);
       setDismissedId(null);
       await syncState();
+      const waiting = "Sin marcador visible: la misión esperará a detectarlo.";
       if (directMode) {
-        toast.success(`${directTask} iniciada · ${fmtDuration(directDurationS)}.`);
+        toast.success(
+          `${directTask} iniciada · ${fmtDuration(directDurationS)}.${result.mission.waiting_for_marker ? ` ${waiting}` : ""}`,
+        );
       } else {
-        toast.success(`Limpieza iniciada · ${result.mission.waypoints_total} tramos planificados.`);
+        toast.success(
+          `Limpieza iniciada · ${result.mission.waypoints_total} tramos planificados.${result.mission.waiting_for_marker ? ` ${waiting}` : ""}`,
+        );
       }
     } catch (err) {
       const message = errorMessage(err);
@@ -621,7 +628,9 @@ export function MissionCard() {
     <span className={cx("badge", mission?.state === "paused" ? "badge-amber" : "badge-orange")}>
       <span className="badge-dot" />
       {mission?.state === "running" && mission.mode !== "route"
-        ? `${mission.mode === "spot" ? "Punto" : "AUTO"} en curso`
+        ? mission.waiting_for_marker
+          ? "Esperando marcador"
+          : `${mission.mode === "spot" ? "Punto" : "AUTO"} en curso`
         : missionStateLabel(mission?.state)}
     </span>
   ) : showTerminal && mission ? (
@@ -780,12 +789,21 @@ export function MissionCard() {
               <span>{error}</span>
             </div>
           )}
-          {!state.tracking.detected && (
-            <div className="inline-alert warning compact">
-              <Crosshair size={16} />
-              <span>No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara para arrancar.</span>
-            </div>
-          )}
+          {!state.tracking.detected &&
+            (settings.allow_start_without_marker ? (
+              <div className="inline-alert info compact">
+                <Crosshair size={16} />
+                <span>
+                  No veo el marcador ArUco. Puedes iniciar igualmente: la misión esperará a detectarlo para vigilar las
+                  zonas de evitar; si se pierde después de verlo, se pausa por seguridad.
+                </span>
+              </div>
+            ) : (
+              <div className="inline-alert warning compact">
+                <Crosshair size={16} />
+                <span>No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara para arrancar.</span>
+              </div>
+            ))}
           {!state.adapter.ready && (
             <div className="inline-alert warning compact">
               <AlertTriangle size={16} />
@@ -809,7 +827,8 @@ export function MissionCard() {
           <p className="hint-line">
             <Info size={14} />
             La barredora debe estar despierta. Se enviará la escena {directLabel}; izquierda/derecha/atrás solo se usarán
-            si se acerca a una zona de evitar. Si pierde el marcador, se pausa automáticamente.
+            si se acerca a una zona de evitar. Si el marcador no está visible, la misión espera a detectarlo; si se
+            pierde después de haberlo visto, se pausa automáticamente.
           </p>
         </div>
       ) : cleanZones.length === 0 ? (
@@ -896,12 +915,21 @@ export function MissionCard() {
             </div>
           )}
 
-          {!state.tracking.detected && (
-            <div className="inline-alert warning compact">
-              <Crosshair size={16} />
-              <span>No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara para arrancar.</span>
-            </div>
-          )}
+          {!state.tracking.detected &&
+            (settings.allow_start_without_marker ? (
+              <div className="inline-alert info compact">
+                <Crosshair size={16} />
+                <span>
+                  No veo el marcador ArUco. Puedes iniciar igualmente: la ruta se calculará desde la base y la misión
+                  esperará a detectar el marcador para empezar a conducir; si se pierde después de verlo, se pausa.
+                </span>
+              </div>
+            ) : (
+              <div className="inline-alert warning compact">
+                <Crosshair size={16} />
+                <span>No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara para arrancar.</span>
+              </div>
+            ))}
           {!state.adapter.ready && (
             <div className="inline-alert warning compact">
               <AlertTriangle size={16} />
@@ -929,7 +957,8 @@ export function MissionCard() {
           </div>
           <p className="hint-line">
             <Info size={14} />
-            La barredora sigue la ruta con visión ArUco. Si pierde el marcador, la misión se pausa automáticamente.
+            La barredora sigue la ruta con visión ArUco. Si no se ve el marcador al iniciar, la misión espera a
+            detectarlo; si lo pierde después, se pausa automáticamente.
           </p>
         </div>
       )}

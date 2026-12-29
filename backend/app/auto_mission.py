@@ -58,6 +58,7 @@ class AutoGuardMission:
         started_mono: float | None = None,
         started_at: str | None = None,
         mode: str = "auto_guard",
+        waiting_for_marker: bool = False,
     ) -> None:
         if mode not in DIRECT_MODES:
             raise ValueError(f"Estrategia de misión directa desconocida: {mode!r}")
@@ -113,11 +114,17 @@ class AutoGuardMission:
             if self._avoid
             else f"{self._task} en curso."
         )
+        self._waiting_message = (
+            f"{self._task} en curso; esperando marcador ArUco para vigilar zonas de evitar."
+            if self._avoid
+            else f"{self._task} en curso; esperando marcador ArUco."
+        )
 
         self._lock = threading.RLock()
         self._state = "running"
         self._pause_reason: str | None = None
-        self._message = self._base_message
+        self._waiting_for_marker = bool(waiting_for_marker)
+        self._message = self._waiting_message if self._waiting_for_marker else self._base_message
         self._ended_at: str | None = None
         self._active_accum = 0.0
         self._running_since = self.started_mono
@@ -208,6 +215,7 @@ class AutoGuardMission:
                 "target": None,
                 "auto_dock": self.settings.auto_dock_on_complete,
                 "dock_status": self._dock_status,
+                "waiting_for_marker": self._waiting_for_marker,
                 "last_action": self._last_action,
                 "last_error": self._last_error,
             }
@@ -305,8 +313,9 @@ class AutoGuardMission:
         with self._lock:
             if self._state != "paused":
                 raise ValueError("La misión no está pausada.")
-            if not pose_available:
+            if not pose_available and not self._waiting_for_marker:
                 raise ValueError("El marcador ArUco aún no es visible. Acerca la barredora a la cámara.")
+            self._waiting_for_marker = self._waiting_for_marker and not pose_available
             self._prev_pose = None
             self._prev_avoid_dist = {}
             self._last_pose_mono = now_mono
@@ -325,7 +334,7 @@ class AutoGuardMission:
             self._state = "running"
             self._pause_reason = None
             self._running_since = now_mono
-            self._message = self._base_message
+            self._message = self._waiting_message if self._waiting_for_marker else self._base_message
             return self.snapshot(now_mono)
 
     def abort(
@@ -405,11 +414,20 @@ class AutoGuardMission:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)
         if pose is None:
             due = False
+            finished_without_pose = False
             with self._lock:
                 if self._state != "running":
                     return
                 self._prev_pose = None
-                due = (now_mono - self._last_pose_mono) >= self.settings.lost_timeout_s
+                if self._elapsed_locked(now_mono) >= self._duration_s:
+                    self._finish_locked("completed", f"{self._task} completada", now_mono)
+                    finished_without_pose = True
+                elif not self._waiting_for_marker:
+                    due = (now_mono - self._last_pose_mono) >= self.settings.lost_timeout_s
+            if finished_without_pose:
+                self._flush_db()
+                self._handle_completion()
+                return
             if due:
                 self._pause_for_lost_marker(now_mono)
             return
@@ -419,6 +437,9 @@ class AutoGuardMission:
         with self._lock:
             if self._state != "running":
                 return
+            if self._waiting_for_marker:
+                self._waiting_for_marker = False
+                self._message = self._base_message
             self._last_pose_mono = now_mono
             if self._prev_pose is not None:
                 step = distance((self._prev_pose.x, self._prev_pose.y), (pose.x, pose.y))

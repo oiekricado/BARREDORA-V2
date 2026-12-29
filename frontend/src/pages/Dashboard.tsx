@@ -55,11 +55,13 @@ function StatCards() {
         ? mission.pause_reason === "marker_lost"
           ? "Esperando el marcador ArUco"
           : "Pausada por el usuario"
-        : directStrategy
-          ? mission.avoid_zones_total
-            ? `Vigilando ${mission.avoid_zones_total} zona${mission.avoid_zones_total === 1 ? "" : "s"} de evitar`
-            : `${strategyLabel} sin zonas de evitar`
-          : mission.zones.map((z) => z.name).join(" + ") || "En curso"
+        : mission.waiting_for_marker
+          ? "Esperando el marcador ArUco"
+          : directStrategy
+            ? mission.avoid_zones_total
+              ? `Vigilando ${mission.avoid_zones_total} zona${mission.avoid_zones_total === 1 ? "" : "s"} de evitar`
+              : `${strategyLabel} sin zonas de evitar`
+            : mission.zones.map((z) => z.name).join(" + ") || "En curso"
       : mission.message;
 
   const coverage = mission ? mission.coverage_pct : 0;
