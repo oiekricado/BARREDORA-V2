@@ -186,6 +186,14 @@ export interface CommandLogEntry {
   backend: string;
 }
 
+export interface AlertResult {
+  ok: boolean;
+  detail: string;
+  sent: number;
+  failed: number;
+  errors?: string[];
+}
+
 export interface AppState {
   now: string;
   server_timezone: string;
@@ -201,6 +209,11 @@ export interface AppState {
   command_log: CommandLogEntry[];
   cooldown_remaining_s: number;
   busy: boolean;
+  alerts?: {
+    enabled: boolean;
+    configured: boolean;
+    last: (AlertResult & { kind?: string; at?: string }) | null;
+  };
   can_edit: boolean;
   sim_pose: { x: number; y: number } | null;
 }
@@ -244,6 +257,12 @@ export interface SettingsData {
   ha_verify_tls: boolean;
   esp32_url: string;
   esp32_token: string;
+  evolution_enabled: boolean;
+  evolution_url: string;
+  evolution_api_key: string;
+  evolution_api_key_set: boolean;
+  evolution_instance: string;
+  evolution_recipients: string;
   command_cooldown_s: number;
   pause_before_mission: boolean;
   allow_start_without_marker: boolean;

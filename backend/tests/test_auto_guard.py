@@ -41,6 +41,7 @@ def make_engine(
     auto_dock: bool = True,
     mode: str = "auto_guard",
     waiting_for_marker: bool = False,
+    on_pause=None,
 ):
     settings = Settings(
         cleaning_mode=mode,
@@ -78,6 +79,7 @@ def make_engine(
         started_at="2026-01-01T10:00:00+00:00",
         mode=mode,
         waiting_for_marker=waiting_for_marker,
+        on_pause=on_pause,
     )
     return engine, gateway, adapter, clock, db, mission_id
 
@@ -190,6 +192,28 @@ def test_user_cancel_sends_dock_but_emergency_keeps_pause(tmp_path: Path):
     assert snap2["state"] == "aborted" and snap2["dock_status"] is None
     assert adapter2.calls[-1] == "pause"
     db2.close()
+
+
+def test_direct_mission_emits_pause_alert_callback(tmp_path: Path):
+    pauses: list[dict] = []
+    engine, gateway, adapter, clock, db, _mid = make_engine(tmp_path, mode="spot", on_pause=pauses.append)
+    clock.t = 100.5
+    snap = engine.pause(now_mono=100.5)
+    assert snap["state"] == "paused"
+    assert len(pauses) == 1 and pauses[0]["pause_reason"] == "user"
+    assert pauses[0]["mode"] == "spot" and "punto" in pauses[0]["message"].lower()
+    clock.t = 101.0
+    engine.resume(pose_available=True, now_mono=101.0)
+    clock.t = 102.0
+    engine.tick(None, 102.0)
+    clock.t = 102.7
+    engine.tick(None, 102.7)
+    assert len(pauses) == 2 and pauses[1]["pause_reason"] == "marker_lost"
+    assert pauses[1]["state"] == "paused"
+    # Emergency abort is not a pause alert.
+    engine.abort("Parada de emergencia", source="emergency", now_mono=103.0)
+    assert len(pauses) == 2
+    db.close()
 
 
 def test_direct_mission_started_without_marker_waits_and_completes(tmp_path: Path):

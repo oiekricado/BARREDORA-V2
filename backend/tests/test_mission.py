@@ -62,7 +62,13 @@ def make_route() -> dict:
     }
 
 
-def build_engine(tmp_path: Path, *, settings: Settings | None = None, waiting_for_marker: bool = False):
+def build_engine(
+    tmp_path: Path,
+    *,
+    settings: Settings | None = None,
+    waiting_for_marker: bool = False,
+    on_pause=None,
+):
     db = Database(tmp_path / "test.db")
     clock = Clock()
     adapter = RecordingAdapter()
@@ -89,6 +95,7 @@ def build_engine(tmp_path: Path, *, settings: Settings | None = None, waiting_fo
         started_mono=100.0,
         started_at="2026-01-01T10:00:00+00:00",
         waiting_for_marker=waiting_for_marker,
+        on_pause=on_pause,
     )
     return engine, gateway, adapter, clock, db, mission_id
 
@@ -193,6 +200,20 @@ def test_mission_pause_abort_and_emergency_commands(tmp_path: Path):
     assert engine.abort("otra vez") is False
     history = db.list_missions(limit=1)[0]
     assert history["status"] == "aborted"
+    db.close()
+
+
+def test_route_mission_emits_pause_alert_callback(tmp_path: Path):
+    pauses: list[dict] = []
+    engine, gateway, adapter, clock, db, _mission_id = build_engine(tmp_path, on_pause=pauses.append)
+    tick(engine, gateway, clock, Pose(1.0, 1.0, 0.0), 100.1)
+    snap = engine.pause(now_mono=100.3)
+    assert snap["state"] == "paused" and len(pauses) == 1
+    assert pauses[0]["pause_reason"] == "user" and pauses[0]["mode"] == "route"
+    engine.resume(pose_available=True, now_mono=100.5)
+    tick(engine, gateway, clock, Pose(1.0, 1.0, 0.0), 100.6)
+    tick(engine, gateway, clock, None, 102.2)
+    assert len(pauses) == 2 and pauses[1]["pause_reason"] == "marker_lost"
     db.close()
 
 

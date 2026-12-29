@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useLocation } from "react-router-dom";
 import {
   AlertTriangle,
+  Bell,
   Camera,
   Check,
   Clock,
@@ -17,12 +18,13 @@ import {
   Radio,
   Route as RouteIcon,
   Save,
+  Send,
   ShieldCheck,
   SlidersHorizontal,
   Undo2,
   Wifi,
 } from "lucide-react";
-import { errorMessage, markerSheetUrl, saveSettings } from "../api";
+import { errorMessage, markerSheetUrl, saveSettings, sendTestAlert } from "../api";
 import { useApp } from "../AppContext";
 import { CalibrationPanel } from "../components/CalibrationPanel";
 import { useToast } from "../toast";
@@ -78,11 +80,22 @@ function makeSnapshot(
   commandsText: string,
   haToken: string,
   esp32Token: string,
+  evolutionKey: string,
   clearHaToken: boolean,
   clearEsp32Token: boolean,
+  clearEvolutionKey: boolean,
 ): string {
   const { ha_commands: _commands, ...rest } = form;
-  return JSON.stringify({ ...rest, __commandsText: commandsText, __haToken: haToken, __esp32Token: esp32Token, __clearHa: clearHaToken, __clearEsp: clearEsp32Token });
+  return JSON.stringify({
+    ...rest,
+    __commandsText: commandsText,
+    __haToken: haToken,
+    __esp32Token: esp32Token,
+    __evolutionKey: evolutionKey,
+    __clearHa: clearHaToken,
+    __clearEsp: clearEsp32Token,
+    __clearEvolution: clearEvolutionKey,
+  });
 }
 
 function buildPayload(
@@ -90,8 +103,10 @@ function buildPayload(
   commandsText: string,
   haToken: string,
   esp32Token: string,
+  evolutionKey: string,
   clearHaToken: boolean,
   clearEsp32Token: boolean,
+  clearEvolutionKey: boolean,
 ): Record<string, unknown> {
   let commands: unknown;
   try {
@@ -105,8 +120,10 @@ function buildPayload(
   const {
     ha_token: _haToken,
     esp32_token: _esp32Token,
+    evolution_api_key: _evolutionKey,
     ha_token_set: _haTokenSet,
     esp32_token_set: _esp32TokenSet,
+    evolution_api_key_set: _evolutionKeySet,
     camera_kind: _cameraKind,
     camera_width: _cameraWidth,
     camera_height: _cameraHeight,
@@ -119,6 +136,8 @@ function buildPayload(
   else if (haToken.trim()) payload.ha_token = haToken.trim();
   if (clearEsp32Token) payload.esp32_token = "__CLEAR__";
   else if (esp32Token.trim()) payload.esp32_token = esp32Token.trim();
+  if (clearEvolutionKey) payload.evolution_api_key = "__CLEAR__";
+  else if (evolutionKey.trim()) payload.evolution_api_key = evolutionKey.trim();
   return payload;
 }
 
@@ -132,11 +151,23 @@ export function SettingsPage() {
   const [commandsText, setCommandsText] = useState(() => JSON.stringify(settings.ha_commands ?? {}, null, 2));
   const [haToken, setHaToken] = useState("");
   const [esp32Token, setEsp32Token] = useState("");
+  const [evolutionKey, setEvolutionKey] = useState("");
   const [clearHaToken, setClearHaToken] = useState(false);
   const [clearEsp32Token, setClearEsp32Token] = useState(false);
+  const [clearEvolutionKey, setClearEvolutionKey] = useState(false);
+  const [testingAlert, setTestingAlert] = useState(false);
   const [savedUrl, setSavedUrl] = useState(() => (cameraSourceMode(settings.camera_source) === "url" ? settings.camera_source : ""));
   const [baseline, setBaseline] = useState<Baseline>(() => ({
-    snapshot: makeSnapshot(settings, JSON.stringify(settings.ha_commands ?? {}, null, 2), "", "", false, false),
+    snapshot: makeSnapshot(
+      settings,
+      JSON.stringify(settings.ha_commands ?? {}, null, 2),
+      "",
+      "",
+      "",
+      false,
+      false,
+      false,
+    ),
   }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -148,8 +179,18 @@ export function SettingsPage() {
   const initialCameraMode = cameraSourceMode(settings.camera_source);
   const cameraChanged = form.camera_source.trim() !== settings.camera_source.trim();
   const currentSnapshot = useMemo(
-    () => makeSnapshot(form, commandsText, haToken, esp32Token, clearHaToken, clearEsp32Token),
-    [form, commandsText, haToken, esp32Token, clearHaToken, clearEsp32Token],
+    () =>
+      makeSnapshot(
+        form,
+        commandsText,
+        haToken,
+        esp32Token,
+        evolutionKey,
+        clearHaToken,
+        clearEsp32Token,
+        clearEvolutionKey,
+      ),
+    [form, commandsText, haToken, esp32Token, evolutionKey, clearHaToken, clearEsp32Token, clearEvolutionKey],
   );
   const dirty = currentSnapshot !== baseline.snapshot;
   const isSim = cameraMode === "sim";
@@ -196,16 +237,32 @@ export function SettingsPage() {
     update("ir_backend", backend);
   }
 
+  async function handleTestAlert() {
+    setTestingAlert(true);
+    try {
+      const result = await sendTestAlert();
+      if (result.ok) toast.success(result.detail);
+      else toast.error(result.detail);
+      await syncState();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setTestingAlert(false);
+    }
+  }
+
   function discardChanges() {
     setForm(settings);
     const text = JSON.stringify(settings.ha_commands ?? {}, null, 2);
     setCommandsText(text);
     setHaToken("");
     setEsp32Token("");
+    setEvolutionKey("");
     setClearHaToken(false);
     setClearEsp32Token(false);
+    setClearEvolutionKey(false);
     setSavedUrl(cameraSourceMode(settings.camera_source) === "url" ? settings.camera_source : "");
-    setBaseline({ snapshot: makeSnapshot(settings, text, "", "", false, false) });
+    setBaseline({ snapshot: makeSnapshot(settings, text, "", "", "", false, false, false) });
     setError(null);
   }
 
@@ -222,17 +279,28 @@ export function SettingsPage() {
     }
     setSaving(true);
     try {
-      const payload = buildPayload(form, commandsText, haToken, esp32Token, clearHaToken, clearEsp32Token);
+      const payload = buildPayload(
+        form,
+        commandsText,
+        haToken,
+        esp32Token,
+        evolutionKey,
+        clearHaToken,
+        clearEsp32Token,
+        clearEvolutionKey,
+      );
       const updated = await saveSettings(payload);
       const text = JSON.stringify(updated.ha_commands ?? {}, null, 2);
       setForm(updated);
       setCommandsText(text);
       setHaToken("");
       setEsp32Token("");
+      setEvolutionKey("");
       setClearHaToken(false);
       setClearEsp32Token(false);
+      setClearEvolutionKey(false);
       setSavedUrl(cameraSourceMode(updated.camera_source) === "url" ? updated.camera_source : "");
-      setBaseline({ snapshot: makeSnapshot(updated, text, "", "", false, false) });
+      setBaseline({ snapshot: makeSnapshot(updated, text, "", "", "", false, false, false) });
       setSheetNonce((value) => value + 1);
       await refreshBootstrap();
       await syncState();
@@ -1106,6 +1174,164 @@ export function SettingsPage() {
             </div>
           </div>
         </details>
+      </section>
+
+      {/* -------------------------------------- Alertas WhatsApp Evolution API */}
+      <section className="card settings-card" id="alertas">
+        <div className="card-head">
+          <div className="card-title-wrap">
+            <span className="icon-badge teal">
+              <Bell size={19} />
+            </span>
+            <div>
+              <h2>Alertas por WhatsApp (Evolution API)</h2>
+              <p>Envía un mensaje cuando la limpieza se pausa manualmente o por pérdida del marcador ArUco.</p>
+            </div>
+          </div>
+          <span
+            className={cx(
+              "badge",
+              form.evolution_enabled
+                ? state.alerts?.configured
+                  ? "badge-green"
+                  : "badge-amber"
+                : "badge-slate",
+            )}
+          >
+            <span className="badge-dot" />
+            {form.evolution_enabled ? (state.alerts?.configured ? "Activo" : "Falta configurar") : "Desactivado"}
+          </span>
+        </div>
+
+        <label className="switch-row compact">
+          <span>
+            <strong>Enviar alerta cuando se pause la limpieza</strong>
+            <small>
+              Se dispara con «Pausar» o cuando la misión se pausa sola por perder el marcador. No se envía al cancelar
+              ni al completar. Guarda los ajustes antes de probar.
+            </small>
+          </span>
+          <span className="switch">
+            <input
+              type="checkbox"
+              checked={form.evolution_enabled}
+              onChange={(event) => update("evolution_enabled", event.target.checked)}
+            />
+            <span className="switch-track" />
+          </span>
+        </label>
+
+        <div className="field-grid two">
+          <div className="form-field">
+            <label className="field-label" htmlFor="evolution-url">
+              URL de Evolution API
+            </label>
+            <input
+              id="evolution-url"
+              className="input"
+              type="url"
+              placeholder="https://evolution.midominio.com"
+              value={form.evolution_url}
+              onChange={(event) => update("evolution_url", event.target.value)}
+            />
+            <span className="field-help">
+              Sin / al final. La app llama a <code>/message/sendText/&#123;instancia&#125;</code>.
+            </span>
+          </div>
+          <div className="form-field">
+            <label className="field-label" htmlFor="evolution-instance">
+              Instancia
+            </label>
+            <input
+              id="evolution-instance"
+              className="input"
+              type="text"
+              placeholder="barredora"
+              value={form.evolution_instance}
+              onChange={(event) => update("evolution_instance", event.target.value)}
+            />
+            <span className="field-help">Nombre de la instancia de WhatsApp en Evolution API.</span>
+          </div>
+          <div className="form-field">
+            <label className="field-label" htmlFor="evolution-key">
+              API key
+            </label>
+            <input
+              id="evolution-key"
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              placeholder={
+                form.evolution_api_key_set && !clearEvolutionKey
+                  ? "•••••••••••• (API key guardada)"
+                  : "Pega aquí la API key de Evolution API"
+              }
+              value={evolutionKey}
+              onChange={(event) => {
+                setEvolutionKey(event.target.value);
+                if (event.target.value) setClearEvolutionKey(false);
+              }}
+            />
+            <div className="field-inline-actions">
+              <span className="field-help">
+                {clearEvolutionKey
+                  ? "La API key guardada se borrará al guardar."
+                  : form.evolution_api_key_set
+                    ? "Déjala vacía para conservar la API key actual."
+                    : "Se envía en la cabecera apikey."}
+              </span>
+              {form.evolution_api_key_set && !clearEvolutionKey && (
+                <button
+                  type="button"
+                  className="link-btn danger"
+                  onClick={() => {
+                    setClearEvolutionKey(true);
+                    setEvolutionKey("");
+                  }}
+                >
+                  Borrar API key
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="form-field">
+            <label className="field-label" htmlFor="evolution-recipients">
+              Destinatarios
+            </label>
+            <input
+              id="evolution-recipients"
+              className="input"
+              type="text"
+              placeholder="5215512345678, 521..."
+              value={form.evolution_recipients}
+              onChange={(event) => update("evolution_recipients", event.target.value)}
+            />
+            <span className="field-help">
+              Uno o varios números separados por coma, con código de país (ej. 521...). También acepta IDs de grupo
+              (@g.us).
+            </span>
+          </div>
+        </div>
+
+        <div className="field-inline-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void handleTestAlert()}
+            disabled={testingAlert || dirty || saving}
+            title={dirty ? "Guarda los cambios antes de enviar una prueba." : undefined}
+          >
+            {testingAlert ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
+            Enviar alerta de prueba
+          </button>
+          <span className="field-help">
+            {dirty
+              ? "Guarda los cambios para probar con la configuración nueva."
+              : state.alerts?.last
+                ? `${state.alerts.last.ok ? "Última alerta: enviada" : "Última alerta: error"} · ${state.alerts.last.detail}`
+                : "La prueba envía un mensaje de confirmación a los destinatarios configurados."}
+          </span>
+        </div>
       </section>
 
       {/* ---------------------------------------------------- Ahorro de energía */}

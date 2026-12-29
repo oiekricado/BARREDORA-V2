@@ -125,8 +125,15 @@ class Settings(BaseModel):
     idle_sleep_after_s: float = Field(default=30.0, ge=1.0, le=3600.0)
     schedule_prewake_s: float = Field(default=25.0, ge=5.0, le=300.0)
 
+    # Alertas por WhatsApp (Evolution API)
+    evolution_enabled: bool = False
+    evolution_url: str = Field(default="", max_length=500)
+    evolution_api_key: str = Field(default="", max_length=2000)
+    evolution_instance: str = Field(default="", max_length=200)
+    evolution_recipients: str = Field(default="", max_length=1500)
+
     # Sistema
-    timezone: str = "America/Mexico_City"
+    timezone: str = Field(default="America/Mexico_City")
 
     @field_validator("camera_source")
     @classmethod
@@ -136,10 +143,15 @@ class Settings(BaseModel):
             raise ValueError("La fuente de cámara no puede estar vacía.")
         return cleaned
 
-    @field_validator("ha_url", "esp32_url")
+    @field_validator("ha_url", "esp32_url", "evolution_url")
     @classmethod
     def _clean_url(cls, value: str) -> str:
         return (value or "").strip().rstrip("/")
+
+    @field_validator("evolution_instance", "evolution_recipients")
+    @classmethod
+    def _clean_evolution_text(cls, value: str) -> str:
+        return (value or "").strip()
 
     @field_validator("timezone")
     @classmethod
@@ -180,6 +192,8 @@ class Settings(BaseModel):
         data["ha_token_set"] = bool(self.ha_token)
         data["esp32_token"] = ""
         data["esp32_token_set"] = bool(self.esp32_token)
+        data["evolution_api_key"] = ""
+        data["evolution_api_key_set"] = bool(self.evolution_api_key)
         return data
 
 
@@ -259,6 +273,14 @@ def initial_settings(env: EnvConfig) -> Settings:
         ),
         "IDLE_SLEEP_AFTER_S": ("idle_sleep_after_s", float),
         "SCHEDULE_PREWAKE_S": ("schedule_prewake_s", float),
+        "EVOLUTION_ENABLED": (
+            "evolution_enabled",
+            lambda value: str(value).strip().lower() in ("1", "true", "yes", "on", "si", "sí"),
+        ),
+        "EVOLUTION_URL": ("evolution_url", str),
+        "EVOLUTION_API_KEY": ("evolution_api_key", str),
+        "EVOLUTION_INSTANCE": ("evolution_instance", str),
+        "EVOLUTION_RECIPIENTS": ("evolution_recipients", str),
     }
     for env_name, (field, caster) in env_map.items():
         if env_name in os.environ and os.environ[env_name] != "":

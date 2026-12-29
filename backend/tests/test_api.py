@@ -366,6 +366,59 @@ def test_settings_validation_and_secret_handling(client: TestClient):
     assert bad_map.status_code == 422
 
 
+def test_alert_test_endpoint_and_evolution_secret(client: TestClient, monkeypatch):
+    wait_state(client, lambda s: s["tracking"]["detected"])
+    assert client.post("/api/alerts/test").status_code == 422
+
+    r = client.put(
+        "/api/settings",
+        json={
+            "evolution_enabled": True,
+            "evolution_url": "https://evolution.example.com/",
+            "evolution_api_key": "evo-secreto",
+            "evolution_instance": "barredora",
+            "evolution_recipients": "5215512345678",
+        },
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["evolution_enabled"] is True
+    assert data["evolution_url"] == "https://evolution.example.com"
+    assert data["evolution_api_key"] == "" and data["evolution_api_key_set"] is True
+    wait_state(client, lambda s: not s["reconfiguring"] and s["tracking"]["detected"])
+
+    from app.alerts import AlertResult
+
+    class Fake:
+        ready = True
+
+        def __init__(self) -> None:
+            self.texts: list[str] = []
+
+        def send_text(self, text: str) -> AlertResult:
+            self.texts.append(text)
+            return AlertResult(True, "Alerta enviada a 1 destinatario.", 1, 0)
+
+        def close(self) -> None:
+            pass
+
+    fake = Fake()
+    ctrl = client.app.state.controller
+    monkeypatch.setattr(ctrl, "_build_notifier", lambda settings: fake)
+    r = client.post("/api/alerts/test")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True and body["sent"] == 1
+    assert fake.texts and "Prueba de alertas" in fake.texts[0]
+    assert client.get("/api/state").json()["alerts"]["configured"] is True
+
+    # Vacío conserva la API key; __CLEAR__ la borra.
+    r = client.put("/api/settings", json={"evolution_api_key": ""})
+    assert r.status_code == 200 and r.json()["evolution_api_key_set"] is True
+    r = client.put("/api/settings", json={"evolution_api_key": "__CLEAR__"})
+    assert r.status_code == 200 and r.json()["evolution_api_key_set"] is False
+
+
 def test_schedules_crud_and_validation(client: TestClient):
     wait_state(client, lambda s: s["tracking"]["detected"])
     assert client.get("/api/schedules").json() == {"schedules": []}

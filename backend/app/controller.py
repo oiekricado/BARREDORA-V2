@@ -21,6 +21,7 @@ from shapely.geometry import Polygon
 
 from . import __version__
 from .adapters import AdapterError, CommandGateway, CommandResult, build_adapter
+from .alerts import EvolutionNotifier, format_pause_alert, format_test_alert
 from .auto_mission import AutoGuardMission, DIRECT_MODES
 from .calibration import (
     SIM_FRAME_HEIGHT,
@@ -125,6 +126,7 @@ class Controller:
         self._wake_requested = False
         self._wake_reason: str | None = None
         self._wake_until: float = time.monotonic() + 30.0
+        self._last_alert: dict[str, Any] | None = None
 
         self.db = Database(env.data_dir / "barredora.db")
 
@@ -156,11 +158,16 @@ class Controller:
         if isinstance(saved, dict):
             merged = base.model_dump()
             for key, value in saved.items():
-                if key in Settings.model_fields and key not in ("ha_token", "esp32_token"):
+                if key in Settings.model_fields and key not in (
+                    "ha_token",
+                    "esp32_token",
+                    "evolution_api_key",
+                ):
                     merged[key] = value
             # Los tokens guardados mandan; si no existen, se usan los del entorno.
             merged["ha_token"] = saved.get("ha_token") or base.ha_token
             merged["esp32_token"] = saved.get("esp32_token") or base.esp32_token
+            merged["evolution_api_key"] = saved.get("evolution_api_key") or base.evolution_api_key
             try:
                 settings = Settings.model_validate(merged)
             except ValidationError as exc:
@@ -446,6 +453,75 @@ class Controller:
             result.status,
             f" ({result.detail})" if not result.ok else "",
         )
+
+    # --------------------------------------------------------- alertas Evolution
+    def _build_notifier(self, settings: Settings) -> EvolutionNotifier:
+        return EvolutionNotifier(
+            settings.evolution_url,
+            settings.evolution_api_key,
+            settings.evolution_instance,
+            settings.evolution_recipients,
+        )
+
+    def _record_alert(self, result: Any, *, kind: str) -> None:
+        data = result.to_dict() if hasattr(result, "to_dict") else dict(result)
+        data["kind"] = kind
+        data["at"] = utc_now_iso()
+        self._last_alert = data
+
+    def _handle_mission_paused(self, snapshot: dict[str, Any]) -> None:
+        """Callback de los motores de misión: envía alerta sin bloquear el bucle."""
+        with self._lock:
+            settings = self.settings
+        if not settings.evolution_enabled:
+            return
+        notifier = self._build_notifier(settings)
+        if not notifier.ready:
+            log.warning(
+                "Alerta de pausa no enviada: faltan URL, API key, instancia o destinatarios de Evolution API."
+            )
+            notifier.close()
+            return
+        text = format_pause_alert(snapshot, timezone_name=settings.timezone)
+
+        def worker() -> None:
+            try:
+                result = notifier.send_text(text)
+                self._record_alert(result, kind="pause")
+                if result.ok:
+                    log.info("Alerta de pausa enviada por Evolution API (%s destinatario(s)).", result.sent)
+                else:
+                    log.warning("No se pudo enviar la alerta de pausa: %s", result.detail)
+            except Exception:
+                log.exception("Error enviando alerta de pausa por Evolution API")
+                self._last_alert = {
+                    "ok": False,
+                    "detail": "Error inesperado enviando la alerta.",
+                    "kind": "pause",
+                    "at": utc_now_iso(),
+                }
+            finally:
+                notifier.close()
+
+        threading.Thread(target=worker, name="barredora-alert", daemon=True).start()
+
+    def send_test_alert(self) -> dict[str, Any]:
+        with self._lock:
+            settings = self.settings
+        if not settings.evolution_enabled:
+            raise ValueError("Activa las alertas de Evolution API y guarda los ajustes antes de probar.")
+        notifier = self._build_notifier(settings)
+        try:
+            if not notifier.ready:
+                raise ValueError(
+                    "Completa URL, API key, instancia y al menos un destinatario de Evolution API."
+                )
+            text = format_test_alert(timezone_name=settings.timezone)
+            result = notifier.send_text(text)
+            self._record_alert(result, kind="test")
+            return result.to_dict()
+        finally:
+            notifier.close()
 
     def _start_loop_entities(self) -> None:
         with self._lifecycle_lock:
@@ -988,6 +1064,16 @@ class Controller:
             "command_log": gateway.log()[:12] if gateway else [],
             "cooldown_remaining_s": round(gateway.remaining_cooldown(), 2) if gateway else 0.0,
             "busy": busy,
+            "alerts": {
+                "enabled": bool(settings.evolution_enabled),
+                "configured": bool(
+                    settings.evolution_url
+                    and settings.evolution_api_key
+                    and settings.evolution_instance
+                    and settings.evolution_recipients.strip()
+                ),
+                "last": copy.deepcopy(self._last_alert),
+            },
             "can_edit": (not busy) and (not reconfiguring),
             "sim_pose": (
                 {"x": round(sim.pose[0], 3), "y": round(sim.pose[1], 3)} if sim is not None else None
@@ -1040,7 +1126,16 @@ class Controller:
     def update_settings(self, patch: Any) -> dict[str, Any]:
         if not isinstance(patch, dict):
             raise ValueError("Los ajustes deben enviarse como un objeto JSON.")
-        ignored = {"ha_token_set", "esp32_token_set", "camera_kind", "camera_width", "camera_height", "auth_enabled", "version"}
+        ignored = {
+            "ha_token_set",
+            "esp32_token_set",
+            "evolution_api_key_set",
+            "camera_kind",
+            "camera_width",
+            "camera_height",
+            "auth_enabled",
+            "version",
+        }
         unknown = [k for k in patch if k not in Settings.model_fields and k not in ignored]
         if unknown:
             raise ValueError(f"Ajustes desconocidos: {', '.join(sorted(unknown))}")
@@ -1054,7 +1149,7 @@ class Controller:
                 for key, value in patch.items():
                     if key in ignored:
                         continue
-                    if key in ("ha_token", "esp32_token"):
+                    if key in ("ha_token", "esp32_token", "evolution_api_key"):
                         if value in (None, ""):
                             continue  # conservar el secreto guardado
                         if value == "__CLEAR__":
@@ -1306,6 +1401,7 @@ class Controller:
                 started_mono=now_mono,
                 started_at=started_at,
                 waiting_for_marker=waiting_for_marker,
+                on_pause=self._handle_mission_paused,
             )
             with self._lock:
                 self._mission = engine
@@ -1385,6 +1481,7 @@ class Controller:
             started_at=started_at,
             mode=mode,
             waiting_for_marker=waiting_for_marker,
+            on_pause=self._handle_mission_paused,
         )
         with self._lock:
             self._mission = engine

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from shapely.geometry import Point, Polygon
 from shapely.ops import nearest_points
@@ -59,6 +59,7 @@ class AutoGuardMission:
         started_at: str | None = None,
         mode: str = "auto_guard",
         waiting_for_marker: bool = False,
+        on_pause: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         if mode not in DIRECT_MODES:
             raise ValueError(f"Estrategia de misión directa desconocida: {mode!r}")
@@ -73,6 +74,7 @@ class AutoGuardMission:
         self.gateway = gateway
         self.db = db
         self.source = source
+        self._on_pause = on_pause
         self.started_mono = time.monotonic() if started_mono is None else float(started_mono)
         self.started_at = started_at or utc_now_iso()
         self._zones_info = list(zones_info)
@@ -271,6 +273,15 @@ class AutoGuardMission:
                 self._last_error = result.detail
 
     # ------------------------------------------------------------------ acciones
+    def _emit_pause_alert(self, snapshot: dict[str, Any]) -> None:
+        callback = self._on_pause
+        if callback is None:
+            return
+        try:
+            callback(snapshot)
+        except Exception:  # pragma: no cover - una alerta nunca debe tumbar la misión
+            log.exception("No se pudo notificar la pausa de la misión %s", self.id)
+
     def pause(
         self,
         reason: str = "user",
@@ -291,7 +302,9 @@ class AutoGuardMission:
         with self._lock:
             if not result.ok:
                 self._last_error = result.detail
-        return self.snapshot(now_mono)
+        snapshot = self.snapshot(now_mono)
+        self._emit_pause_alert(snapshot)
+        return snapshot
 
     def _pause_for_lost_marker(self, now_mono: float) -> None:
         with self._lock:
@@ -307,6 +320,7 @@ class AutoGuardMission:
         with self._lock:
             if not result.ok:
                 self._last_error = result.detail
+        self._emit_pause_alert(self.snapshot(now_mono))
 
     def resume(self, *, pose_available: bool, now_mono: float | None = None) -> dict[str, Any]:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)

@@ -56,6 +56,8 @@ puente ESP32 local).
   - **Home Assistant** por REST: reutiliza tu control IR de Smart Life con scripts o servicios.
   - **Puente ESP32 IR** por HTTP local, con firmware incluido para aprender los códigos RAW de tu
     mando y emitirlos sin nube.
+- **Alertas por WhatsApp (Evolution API)**: envía un mensaje cuando la limpieza se pausa manualmente
+  o por pérdida del marcador ArUco, con motivo, misión, duración y hora local.
 - **Visión robusta a distancia**: la hoja imprimible del marcador se genera de 8 a 18 cm (15 cm
   por defecto) y, si el marcador se pierde de cerca, el detector reintenta a 2× solo en un ROI
   alrededor de su última posición (sin reescalar el frame completo, para no hundir los FPS). Con
@@ -309,7 +311,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 51 pruebas: geometría, ArUco, planificador, adaptadores, misiones, AUTO/Punto, API y auth
+cd backend && pytest -q          # 61 pruebas: geometría, ArUco, planificador, adaptadores, misiones, alertas, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -571,6 +573,37 @@ opción con menor latencia y sin dependencia de la nube. Sigue el README de esa 
 No envía IR real. Los comandos mueven la barredora virtual del mundo simulado; puedes practicar
 rutas, pausas, parada de emergencia y horarios sin riesgo. Es el modo por defecto.
 
+## Alertas por WhatsApp con Evolution API
+
+La app puede enviar un mensaje de WhatsApp mediante [Evolution API](https://evolution-api.com/)
+cuando una misión pasa a estado **pausado**:
+
+- **Pausa manual** desde el botón «Pausar».
+- **Pausa de seguridad** por pérdida del marcador ArUco (`lost_timeout_s`).
+
+No se envía alerta al **cancelar** (que manda a la base), al **completar** ni en la parada de
+emergencia. El envío se hace en un hilo en segundo plano para no bloquear el control de la barredora.
+
+Configuración en **Configuración → Alertas por WhatsApp (Evolution API)**:
+
+1. Activa **Enviar alerta cuando se pause la limpieza**.
+2. **URL de Evolution API**: base sin `/` final, por ejemplo `https://evolution.midominio.com`. La
+   app llama a `POST /message/sendText/{instancia}` con la cabecera `apikey`.
+3. **Instancia**: nombre de la instancia conectada a WhatsApp en Evolution API.
+4. **API key**: la API key global o de la instancia (se guarda redactada como los demás secretos).
+5. **Destinatarios**: uno o varios números separados por coma, con código de país
+   (`5215512345678, 521...`). También acepta JIDs de grupo (`120363...@g.us`).
+6. Guarda los cambios y pulsa **Enviar alerta de prueba** para confirmar la entrega.
+
+El mensaje incluye el motivo, el número y modo de la misión, el detalle, el tiempo transcurrido y la
+hora local según la zona horaria configurada. La última entrega puede consultarse en
+`GET /api/state` dentro de `alerts.last`. Si Evolution API responde con el formato antiguo
+(`textMessage.text`), la app reintenta automáticamente con ese formato.
+
+Variables de entorno equivalentes: `EVOLUTION_ENABLED`, `EVOLUTION_URL`, `EVOLUTION_API_KEY`,
+`EVOLUTION_INSTANCE`, `EVOLUTION_RECIPIENTS`. Desde la interfaz también se pueden editar y guardar en
+SQLite.
+
 ## API y variables de entorno
 
 La API REST está bajo `/api/*` y requiere la cookie de sesión cuando `APP_PASSWORD` está definida
@@ -588,6 +621,7 @@ La API REST está bajo `/api/*` y requiere la cookie de sesión cuando `APP_PASS
 | `POST /api/missions` | Iniciar misión `{ "zone_ids": ["sala"] }`. |
 | `POST /api/missions/pause` · `/resume` · `/abort` | Control de la misión. |
 | `POST /api/emergency-stop` | Parada de emergencia (cancela y envía pausa). |
+| `POST /api/alerts/test` | Envía un mensaje de prueba por Evolution API. |
 | `POST /api/commands` | Comando manual `{ "action": "forward" }`. |
 | `GET/POST/PUT/DELETE /api/schedules…` | Horarios; `POST /api/schedules/{id}/run` ejecuta uno ya. |
 | `GET /api/history?limit=50` | Historial y estadísticas. |
@@ -606,6 +640,7 @@ Variables de entorno del servidor (ver `.env.example`):
 | `CAMERA_SOURCE`, `CAMERA_FPS` | `sim`, `8` | Valores iniciales de cámara (primer arranque). |
 | `IR_BACKEND`, `HA_URL`, `HA_TOKEN`, `ESP32_URL`, `ESP32_TOKEN` | `sim`, vacíos | Valores iniciales de control IR. |
 | `HA_COMMANDS_JSON` | mapa de scripts | Mapa de comandos inicial en una línea JSON. |
+| `EVOLUTION_ENABLED`, `EVOLUTION_URL`, `EVOLUTION_API_KEY`, `EVOLUTION_INSTANCE`, `EVOLUTION_RECIPIENTS` | `false`, vacíos | Alertas de pausa por WhatsApp con Evolution API; destinatarios separados por coma. |
 | `CLEANING_MODE` | `auto_guard` en Docker; `route` en código | Estrategia inicial: `auto_guard` (AUTO + guardia de zonas de evitar), `spot` (limpieza por punto/PIN) o `route` (ruta por franjas). |
 | `ALLOW_START_WITHOUT_MARKER` | `true` | Permite iniciar la misión aunque el marcador ArUco no esté visible; la misión espera a detectarlo. |
 | `AUTO_CLEAN_DURATION_MIN`, `SPOT_CLEAN_DURATION_MIN`, `GUARD_MARGIN_M` | `20`, `5`, `0.20` | Duración inicial de AUTO y de Punto (min) y margen de guardia (m) alrededor de zonas de evitar. |
@@ -633,8 +668,9 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
   Assistant y ESP32 con transportes simulados, pasarela/cooldown, motor de
   misión por ruta (pausa por pérdida del marcador, aborto, auto-dock), **misión AUTO supervisada**
   (guardia que solo envía giros/retroceso cerca de zonas de evitar, pausa/reanudación, finalización
-  con AUTO + base), ahorro de energía (hibernación, despertar por API/horario, caché JPEG), API
-  completa con TestClient y autenticación.
+  con AUTO + base), alertas de pausa por Evolution API (formato actual y legado, múltiples
+  destinatarios, secretos redactados), ahorro de energía (hibernación, despertar por API/horario,
+  caché JPEG), API completa con TestClient y autenticación.
 - **Frontend**: `tsc --noEmit` estricto + build de Vite; los flujos principales se validaron con
   Playwright sobre la app real (misión por ruta, misión AUTO supervisada, pausa/reanudación, dibujo
   y borrado de zonas, horarios, ajustes, hoja de marcador grande, hibernación al cerrar/ocultar la
@@ -650,6 +686,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   ├── app/
 │   │   ├── main.py          # FastAPI, auth, API, MJPEG, SPA estática
 │   │   ├── controller.py    # Orquestador: runtime, misiones, horarios, estado
+│   │   ├── alerts.py        # Alertas de pausa por Evolution API (WhatsApp)
 │   │   ├── mission.py       # Motor de misión por ruta en lazo cerrado
 │   │   ├── auto_mission.py  # Misión AUTO supervisada + guardia de zonas de evitar
 │   │   ├── planner.py       # Franjas boustrofedón + A* (Shapely)
@@ -663,7 +700,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 51 pruebas pytest
+│   ├── tests/               # 61 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

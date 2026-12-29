@@ -2,6 +2,7 @@ import type {
   AuthStatus,
   Bootstrap,
   CalibrationResponse,
+  AlertResult,
   CommandResult,
   HistoryResponse,
   MissionState,
@@ -188,6 +189,10 @@ export function saveSettings(payload: Record<string, unknown>): Promise<Settings
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+export function sendTestAlert(): Promise<AlertResult> {
+  return api<AlertResult>("/api/alerts/test", { method: "POST" });
 }
 
 // ---------------------------------------------------------------- horarios

@@ -12,7 +12,7 @@ import math
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from .adapters import CommandGateway
 from .config import Settings
@@ -45,6 +45,7 @@ class MissionEngine:
         started_mono: float | None = None,
         started_at: str | None = None,
         waiting_for_marker: bool = False,
+        on_pause: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.id = int(mission_id)
         self.route = route
@@ -52,6 +53,7 @@ class MissionEngine:
         self.gateway = gateway
         self.db = db
         self.source = source
+        self._on_pause = on_pause
         self.started_mono = time.monotonic() if started_mono is None else float(started_mono)
         self.started_at = started_at or utc_now_iso()
 
@@ -251,6 +253,15 @@ class MissionEngine:
                 log.exception("No se pudo guardar el fin de la misión %s", self.id)
 
     # --------------------------------------------------------------- acciones
+    def _emit_pause_alert(self, snapshot: dict[str, Any]) -> None:
+        callback = self._on_pause
+        if callback is None:
+            return
+        try:
+            callback(snapshot)
+        except Exception:  # pragma: no cover - una alerta nunca debe tumbar la misión
+            log.exception("No se pudo notificar la pausa de la misión %s", self.id)
+
     def pause(self, reason: str = "user", message: str | None = None, now_mono: float | None = None) -> dict[str, Any]:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)
         with self._lock:
@@ -264,7 +275,9 @@ class MissionEngine:
         with self._lock:
             if not result.ok:
                 self._last_error = result.detail
-        return self.snapshot(now_mono)
+        snapshot = self.snapshot(now_mono)
+        self._emit_pause_alert(snapshot)
+        return snapshot
 
     def pause_for_lost_marker(self, now_mono: float) -> None:
         """Pausa + Play/Pausa cuando se pierde el marcador (llamado desde tick)."""
@@ -280,6 +293,7 @@ class MissionEngine:
         with self._lock:
             if not result.ok:
                 self._last_error = result.detail
+        self._emit_pause_alert(self.snapshot(now_mono))
 
     def resume(self, *, pose_available: bool, now_mono: float | None = None) -> dict[str, Any]:
         now_mono = time.monotonic() if now_mono is None else float(now_mono)

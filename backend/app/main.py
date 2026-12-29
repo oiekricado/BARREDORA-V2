@@ -173,6 +173,10 @@ def create_app(env: EnvConfig | None = None, controller: Controller | None = Non
     def put_settings(request: Request, payload: dict[str, Any] = Body(...)):
         return JSONResponse(_controller(request).update_settings(payload))
 
+    @app.post("/api/alerts/test")
+    def test_alert(request: Request):
+        return JSONResponse(_controller(request).send_test_alert())
+
     # ------------------------------------------------------------- calibración
     @app.get("/api/calibration")
     def get_calibration(request: Request):
