@@ -311,7 +311,11 @@ class Controller:
 
     @staticmethod
     def _validate_schedule_payload(
-        payload: Any, zones: list[dict[str, Any]], current: dict[str, Any] | None = None
+        payload: Any,
+        zones: list[dict[str, Any]],
+        current: dict[str, Any] | None = None,
+        *,
+        require_zones: bool = True,
     ) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("Datos de horario inválidos.")
@@ -334,14 +338,18 @@ class Controller:
         if not days or any(d < 0 or d > 6 for d in days):
             raise ValueError("Selecciona al menos un día de la semana.")
         zone_ids_raw = payload.get("zone_ids", base.get("zone_ids", []))
-        if not isinstance(zone_ids_raw, list) or not zone_ids_raw:
+        if not isinstance(zone_ids_raw, list):
+            raise ValueError("Las zonas del horario deben ser una lista.")
+        if require_zones and not zone_ids_raw:
             raise ValueError("Selecciona al menos una zona de limpieza para el horario.")
         clean_ids = {str(z["id"]) for z in zones if z.get("type") == "clean"}
         zone_ids: list[str] = []
         for zid in zone_ids_raw:
             zid = str(zid)
             if zid not in clean_ids:
-                raise ValueError("El horario incluye una zona de limpieza que no existe.")
+                if require_zones:
+                    raise ValueError("El horario incluye una zona de limpieza que no existe.")
+                continue
             if zid not in zone_ids:
                 zone_ids.append(zid)
         enabled = payload.get("enabled", base.get("enabled", True))
@@ -1349,6 +1357,12 @@ class Controller:
                     "No veo el marcador ArUco. Coloca la barredora dentro de la vista de la cámara e inténtalo de nuevo."
                 )
             waiting_for_marker = not pose_available
+            # Aunque la API ya despertó el runtime al recibir la petición, los
+            # horarios y llamadas internas también deben salir de hibernación.
+            self.wake(
+                f"mission_start:{source}",
+                hold_s=max(120.0, float(settings.idle_sleep_after_s) + 60.0),
+            )
             if settings.cleaning_mode in DIRECT_MODES:
                 assert gateway is not None
                 return self._start_auto_mission(
@@ -1561,20 +1575,58 @@ class Controller:
                 source="manual",
                 detail=f"Acción desconocida: {action!r}",
             )
+        action_norm = action.strip().lower()
         with self._lock:
             if self._reconfiguring:
                 raise ConflictError("El sistema se está reiniciando; espera un momento.")
-            if self._is_busy_locked():
-                raise ConflictError("Los controles manuales están bloqueados durante una misión activa.")
             gateway = self._gateway
+            mission = self._mission
         assert gateway is not None
-        return gateway.send(action.strip().lower(), source="manual")
+
+        def last_as_result() -> CommandResult | None:
+            last = gateway.last_result()
+            return CommandResult(**last) if last is not None else None
+
+        if mission is not None and mission.is_active:
+            if action_norm == "dock":
+                # Volver a la base manualmente también cierra la misión activa.
+                try:
+                    mission.abort("Misión cancelada desde control manual", source="user_abort")
+                except Exception:
+                    log.exception("No se pudo cerrar la misión antes del comando manual dock")
+                return last_as_result() or gateway.send("dock", source="manual", force=True)
+            if action_norm == "pause" and mission.is_running:
+                # El botón de pausa del control manual no debe enviar dos veces
+                # la escena toggle: solo pausa la misión (que ya envía pause).
+                try:
+                    mission.pause(reason="manual", message="Limpieza pausada desde control manual.")
+                except ValueError:
+                    pass
+                return last_as_result() or gateway.send("pause", source="manual", force=True)
+            auto_paused = False
+            if mission.is_running:
+                # Si la limpieza estaba corriendo, se pausa antes de ceder el
+                # control manual para evitar comandos en conflicto.
+                try:
+                    mission.pause(reason="manual", message="Limpieza pausada por control manual.")
+                    auto_paused = True
+                except ValueError:
+                    pass
+            return gateway.send(action_norm, source="manual", force=auto_paused)
+
+        return gateway.send(action_norm, source="manual")
 
     # =====================================================================
     # Horarios
     # =====================================================================
     def _schedule_public(
-        self, sched: dict[str, Any], now_local: datetime, tz: ZoneInfo, zones: list[dict[str, Any]]
+        self,
+        sched: dict[str, Any],
+        now_local: datetime,
+        tz: ZoneInfo,
+        zones: list[dict[str, Any]],
+        *,
+        direct_mode: bool = False,
     ) -> dict[str, Any]:
         zones_by_id = {str(z["id"]): z for z in zones}
         valid_ids = [zid for zid in sched["zone_ids"] if zid in zones_by_id and zones_by_id[zid].get("type") == "clean"]
@@ -1588,7 +1640,7 @@ class Controller:
             for zid in valid_ids
         ]
         next_run: str | None = None
-        if valid_ids and sched.get("days"):
+        if (direct_mode or valid_ids) and sched.get("days"):
             candidate = _next_schedule_occurrence(sched, now_local, tz)
             if candidate is not None:
                 next_run = candidate.isoformat(timespec="seconds")
@@ -1605,12 +1657,19 @@ class Controller:
             zones = copy.deepcopy(self.zones)
         tz = ZoneInfo(settings.timezone)
         now_local = datetime.now(tz)
-        return [self._schedule_public(s, now_local, tz, zones) for s in self.db.list_schedules()]
+        direct_mode = settings.cleaning_mode != "route"
+        return [
+            self._schedule_public(s, now_local, tz, zones, direct_mode=direct_mode)
+            for s in self.db.list_schedules()
+        ]
 
     def create_schedule(self, payload: Any) -> dict[str, Any]:
         with self._lock:
+            settings = self.settings
             zones = copy.deepcopy(self.zones)
-        data = self._validate_schedule_payload(payload, zones)
+        data = self._validate_schedule_payload(
+            payload, zones, require_zones=settings.cleaning_mode == "route"
+        )
         created = self.db.create_schedule(data)
         return self._get_schedule_public(created["id"])
 
@@ -1622,15 +1681,22 @@ class Controller:
             settings = self.settings
             zones = copy.deepcopy(self.zones)
         tz = ZoneInfo(settings.timezone)
-        return self._schedule_public(sched, datetime.now(tz), tz, zones)
+        direct_mode = settings.cleaning_mode != "route"
+        return self._schedule_public(sched, datetime.now(tz), tz, zones, direct_mode=direct_mode)
 
     def update_schedule(self, schedule_id: int, payload: Any) -> dict[str, Any]:
         current = self.db.get_schedule(schedule_id)
         if current is None:
             raise NotFoundError("Horario no encontrado.")
         with self._lock:
+            settings = self.settings
             zones = copy.deepcopy(self.zones)
-        data = self._validate_schedule_payload(payload, zones, current=current)
+        data = self._validate_schedule_payload(
+            payload,
+            zones,
+            current=current,
+            require_zones=settings.cleaning_mode == "route",
+        )
         updated = self.db.update_schedule(schedule_id, data)
         if updated is None:
             raise NotFoundError("Horario no encontrado.")
@@ -1645,7 +1711,18 @@ class Controller:
         sched = self.db.get_schedule(schedule_id)
         if sched is None:
             raise NotFoundError("Horario no encontrado.")
-        mission = self.start_mission(list(sched["zone_ids"]), source="schedule")
+        with self._lock:
+            settings = self.settings
+            zones = copy.deepcopy(self.zones)
+        clean_ids = {str(z["id"]) for z in zones if z.get("type") == "clean"}
+        valid_ids = [zid for zid in sched["zone_ids"] if zid in clean_ids]
+        if settings.cleaning_mode == "route":
+            if not valid_ids:
+                raise ValueError("El horario apunta a zonas que ya no existen.")
+            zone_ids: list[str] = valid_ids
+        else:
+            zone_ids = []
+        mission = self.start_mission(zone_ids, source="schedule")
         self.db.mark_schedule_run(schedule_id, utc_now_iso())
         return mission
 
@@ -1662,6 +1739,7 @@ class Controller:
                 return
             settings = self.settings
             zones = copy.deepcopy(self.zones)
+        direct_mode = settings.cleaning_mode != "route"
         tz = ZoneInfo(settings.timezone)
         now_local = datetime.now(tz)
         clean_ids = {str(z["id"]) for z in zones if z.get("type") == "clean"}
@@ -1672,7 +1750,7 @@ class Controller:
             valid_ids = [zid for zid in sched["zone_ids"] if zid in clean_ids]
             # Despertar anticipado: si hay un horario cerca, salimos de la
             # hibernación unos segundos antes para que la cámara detecte el ArUco.
-            if settings.power_save_enabled and valid_ids:
+            if settings.power_save_enabled and (direct_mode or valid_ids):
                 next_dt = _next_schedule_occurrence(sched, now_local, tz)
                 if next_dt is not None:
                     secs_until = (next_dt - now_local).total_seconds()
@@ -1695,17 +1773,26 @@ class Controller:
                         continue
                 except ValueError:
                     pass
-            if not valid_ids:
+            if not direct_mode and not valid_ids:
                 log.warning("Horario «%s» omitido: sus zonas ya no existen.", sched["name"])
                 self._schedule_attempts[int(sched["id"])] = occurrence
                 continue
-            self._schedule_attempts[int(sched["id"])] = occurrence
+            zone_ids = valid_ids if not direct_mode else []
             try:
-                mission = self.start_mission(valid_ids, source="schedule")
+                # Aunque el prewake no haya llegado a tiempo, el horario debe
+                # despertar la cámara antes de lanzar la misión.
+                self.wake(
+                    "schedule",
+                    hold_s=max(120.0, float(settings.idle_sleep_after_s) + 60.0),
+                )
+                mission = self.start_mission(zone_ids, source="schedule")
+                self._schedule_attempts[int(sched["id"])] = occurrence
                 self.db.mark_schedule_run(int(sched["id"]), utc_now_iso())
                 log.info("Horario «%s» iniciado (misión #%s).", sched["name"], mission["id"])
                 return  # una misión por tick
             except Exception as exc:
+                # No marcamos el intento como hecho: se reintenta en el
+                # siguiente tick mientras siga dentro de la ventana.
                 log.warning("Horario «%s» no pudo iniciarse: %s", sched["name"], exc)
 
     # =====================================================================

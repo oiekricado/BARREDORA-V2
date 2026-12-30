@@ -155,8 +155,7 @@ def test_mission_lifecycle_pause_resume_and_locks(client: TestClient):
     route = client.get("/api/route").json()["route"]
     assert route["active"] is True and route["mission_id"] == mission["id"]
 
-    # Bloqueos mientras hay misión activa.
-    assert client.post("/api/commands", json={"action": "forward"}).status_code == 409
+    # Bloqueos mientras hay misión activa (el control manual sí está permitido).
     assert client.post("/api/missions", json={"zone_ids": ["sala"]}).status_code == 409
     zones = client.get("/api/zones").json()["zones"]
     assert client.put("/api/zones", json={"zones": zones}).status_code == 409
@@ -198,6 +197,44 @@ def test_mission_lifecycle_pause_resume_and_locks(client: TestClient):
     time.sleep(0.3)
     r = client.post("/api/commands", json={"action": "forward"})
     assert r.status_code == 200, r.text
+
+
+def test_manual_control_is_available_during_mission(client: TestClient):
+    wait_state(client, lambda s: s["tracking"]["detected"])
+    r = client.put(
+        "/api/settings",
+        json={
+            **fast_sim_settings(),
+            "cleaning_mode": "spot",
+            "spot_clean_duration_min": 5,
+            "auto_dock_on_complete": True,
+        },
+    )
+    assert r.status_code == 200
+    wait_state(client, lambda s: s["tracking"]["detected"] and not s["reconfiguring"])
+
+    r = client.post("/api/missions", json={"zone_ids": []})
+    assert r.status_code == 201 and r.json()["mission"]["state"] == "running"
+
+    # Un comando manual durante la misión la pausa y se ejecuta igualmente.
+    r = client.post("/api/commands", json={"action": "forward"})
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True and r.json()["action"] == "forward"
+    st = wait_state(client, lambda s: s["mission"]["state"] == "paused")
+    assert st["mission"]["pause_reason"] == "manual"
+    log = client.get("/api/state").json()["command_log"]
+    assert any(e["action"] == "forward" and e["source"] == "manual" for e in log)
+
+    # Con la misión en pausa también se puede mover la barredora manualmente.
+    time.sleep(0.35)
+    r = client.post("/api/commands", json={"action": "turn_left"})
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] is True
+
+    # Y después reanudar la misión.
+    r = client.post("/api/missions/resume")
+    assert r.status_code == 200 and r.json()["mission"]["state"] == "running"
+    client.post("/api/missions/abort")
 
 
 def test_emergency_stop_aborts_and_pause_blocks_controls(client: TestClient):

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronUp,
   Home,
+  Info,
   Loader2,
   Lock,
   MapPin,
@@ -27,9 +28,11 @@ export function ManualControl() {
   const toast = useToast();
   const [pending, setPending] = useState<string | null>(null);
 
-  const locked = state.busy || state.reconfiguring;
+  const locked = state.reconfiguring;
   const disabled = locked || pending !== null;
   const simBackend = state.adapter.backend === "sim";
+  const missionActive = Boolean(state.mission?.active);
+  const missionPaused = state.mission?.state === "paused";
 
   async function handleCommand(action: string) {
     if (disabled) return;
@@ -78,9 +81,15 @@ export function ManualControl() {
       {locked && (
         <div className="inline-alert info compact">
           <Lock size={15} />
-          {state.busy
-            ? "Controles bloqueados mientras hay una misión activa."
-            : "El sistema se está reiniciando; espera un momento."}
+          El sistema se está reiniciando; espera un momento.
+        </div>
+      )}
+      {!locked && missionActive && (
+        <div className="inline-alert info compact">
+          <Info size={15} />
+          {missionPaused
+            ? "La limpieza está pausada. Puedes mover la barredora manualmente para que vuelva a verse el marcador y después pulsar Reanudar."
+            : "Hay una misión en marcha. Si usas el control manual, la misión se pausará automáticamente para cederte el control."}
         </div>
       )}
 

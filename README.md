@@ -140,7 +140,9 @@ Pensado para servidores pequeños o compartidos:
   arranca la cámara de nuevo. El panel muestra «Conectando con la cámara…» durante 1–3 s.
 - **Despertar por horario**: `schedule_prewake_s` (25 s por defecto) antes de cada horario
   programado la cámara se enciende sola para abrir el dispositivo y detectar el marcador; a la hora
-  exacta se lanza la misión. Si la barredora no aparece, el horario se omite como siempre.
+  exacta se despierta el runtime si hiciera falta y se lanza la misión sin depender de que la web
+  esté abierta. Si falla un intento (red/IR), se reintenta en los siguientes ticks mientras siga
+  dentro de la ventana del horario.
 - **Pestaña oculta**: al pasar la pestaña a segundo plano se pausa el sondeo y se retira el stream
   MJPEG; al volver, se reanuda automáticamente. Si cierras el navegador, el servidor hiberna tras
   el tiempo configurado.
@@ -311,7 +313,7 @@ docker compose -f docker-compose.webcam.yml -f docker-compose.local.yml up -d --
 ### Pruebas
 
 ```bash
-cd backend && pytest -q          # 62 pruebas: geometría, ArUco, planificador, adaptadores, misiones, alertas, API y auth
+cd backend && pytest -q          # 64 pruebas: geometría, ArUco, planificador, adaptadores, misiones, alertas, API y auth
 cd frontend && npm run build     # TypeScript estricto + build de producción
 ```
 
@@ -406,8 +408,12 @@ git push -u origin main
      a la base; la parada de emergencia la detiene en el sitio.
   5. Al terminar se muestra el resumen y, si está activado, se envía la orden de volver a la base.
 - **Control manual**: D-pad (avanzar, retroceder, girar), Play/Pausa, AUTO, Punto, Borde y Volver a
-  la base. Se bloquea mientras hay una misión activa. Si un botón no hace lo esperado, revisa el
-  mapeo IR en Configuración.
+  la base. Está disponible también durante una misión: si la limpieza está corriendo, el primer
+  comando manual la pausa automáticamente (`pause_reason="manual"`) para evitar conflictos; si ya
+  está pausada (por ejemplo por pérdida del marcador), puedes mover la barredora manualmente para
+  que vuelva a verse el marcador y después pulsar **Reanudar**. **Volver a la base** desde el control
+  manual cancela la misión activa. Si un botón no hace lo esperado, revisa el mapeo IR en
+  Configuración.
 - **Parada de emergencia** (siempre visible arriba a la derecha): cancela la misión activa, envía
   Play/Pausa de inmediato y deja registrada la acción en la actividad reciente.
 
@@ -429,14 +435,22 @@ pueden solaparse con todo.
 
 ### Horarios
 
-- Crea un horario con nombre, hora local del servidor, días de la semana y zonas de limpieza.
+- Crea un horario con nombre, hora local del servidor, días de la semana y, en estrategia de ruta,
+  zonas de limpieza. En **AUTO supervisado** o **Punto** las zonas no son necesarias: el horario
+  solo define el día y la hora, y se usa la función nativa de limpieza.
 - Puedes activarlo/desactivarlo con el interruptor, editarlo, eliminarlo o lanzarlo con **Ejecutar
   ahora**.
-- Un horario solo se ejecuta si la barredora está visible por la cámara en ese momento y no hay otra
-  misión activa. Si no puede iniciarse, se registra un aviso en los logs y no se reintenta ese día.
-- Si el servidor está en ahorro de energía, la cámara despierta automáticamente
-  `schedule_prewake_s` segundos antes del horario para detectar el marcador.
-- Los horarios usan la zona horaria configurada en **Configuración → Sistema**.
+- Los horarios se ejecutan en el servidor **aunque no tengas la web abierta**. Si el servidor está
+  hibernando, la cámara despierta `schedule_prewake_s` segundos antes y, al llegar la hora, la app
+  vuelve a solicitar el despertar y lanza la misión. Si el marcador no está visible, la misión espera
+  a detectarlo (o exige verlo si desactivaste «Permitir iniciar sin ver el marcador ArUco»).
+- Si `start_mission` falla por un error transitorio (por ejemplo Home Assistant no responde), se
+  reintenta en los siguientes ticks mientras siga dentro de la ventana del horario (50 s) en lugar
+  de descartar el horario hasta la próxima semana.
+- Una misión activa (incluida una pausada sin resolver) impide lanzar otro horario; reanúdala,
+  termínala o cancélala para dejar libre el controlador.
+- Los horarios usan la zona horaria configurada en **Configuración → Sistema** (`APP_TIMEZONE`);
+  comprueba que coincide con tu hora local.
 
 ### Historial
 
@@ -670,8 +684,9 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
   misión por ruta (pausa por pérdida del marcador, aborto, auto-dock), **misión AUTO supervisada**
   (guardia que solo envía giros/retroceso cerca de zonas de evitar, pausa/reanudación, finalización
   con AUTO + base), alertas de pausa por Evolution API (formato actual y legado, múltiples
-  destinatarios, secretos redactados), ahorro de energía (hibernación, despertar por API/horario,
-  caché JPEG), API completa con TestClient y autenticación.
+  destinatarios, secretos redactados), ahorro de energía y horarios (hibernación, despertar por
+  API/horario, ejecución sin web, reintentos, control manual durante misiones, caché JPEG), API
+  completa con TestClient y autenticación.
 - **Frontend**: `tsc --noEmit` estricto + build de Vite; los flujos principales se validaron con
   Playwright sobre la app real (misión por ruta, misión AUTO supervisada, pausa/reanudación, dibujo
   y borrado de zonas, horarios, ajustes, hoja de marcador grande, hibernación al cerrar/ocultar la
@@ -701,7 +716,7 @@ está vacía; después manda lo guardado desde la interfaz. `APP_PASSWORD`, `SES
 │   │   ├── auth.py          # Contraseña única y cookie firmada
 │   │   ├── db.py            # SQLite (kv, horarios, historial)
 │   │   └── config.py        # Settings y variables de entorno
-│   ├── tests/               # 62 pruebas pytest
+│   ├── tests/               # 64 pruebas pytest
 │   ├── requirements.txt
 │   └── Dockerfile (raíz)
 ├── frontend/

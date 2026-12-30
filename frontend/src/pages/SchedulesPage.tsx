@@ -46,6 +46,8 @@ function defaultForm(zoneIds: string[]): ScheduleInput {
 
 export function SchedulesPage() {
   const { zones, state, syncState, settings } = useApp();
+  const directMode = settings.cleaning_mode !== "route";
+  const directLabel = settings.cleaning_mode === "spot" ? "Punto" : "AUTO";
   const toast = useToast();
   const navigate = useNavigate();
   const cleanZones = useMemo(() => zones.filter((z) => z.type === "clean"), [zones]);
@@ -152,7 +154,7 @@ export function SchedulesPage() {
       setFormError("Selecciona al menos un día de la semana.");
       return;
     }
-    if (form.zone_ids.length === 0) {
+    if (!directMode && form.zone_ids.length === 0) {
       setFormError("Selecciona al menos una zona de limpieza.");
       return;
     }
@@ -328,10 +330,20 @@ export function SchedulesPage() {
               <div className="field-block-head">
                 <span className="field-label">Zonas de limpieza</span>
                 <span className="field-help">
-                  {validZonesSelected.length} de {cleanZones.length} seleccionadas
+                  {directMode
+                    ? `La estrategia ${directLabel} no usa zonas de limpieza`
+                    : `${validZonesSelected.length} de ${cleanZones.length} seleccionadas`}
                 </span>
               </div>
-              {cleanZones.length === 0 ? (
+              {directMode ? (
+                <div className="inline-alert info compact">
+                  <Info size={15} />
+                  <span>
+                    El horario usará la función {directLabel} y vigilará las zonas de evitar configuradas. Puedes
+                    crearlo aunque no existan zonas de limpieza.
+                  </span>
+                </div>
+              ) : cleanZones.length === 0 ? (
                 <div className="inline-alert warning compact">
                   <AlertTriangle size={15} />
                   <span>
@@ -446,7 +458,7 @@ export function SchedulesPage() {
             <div className="schedule-cards">
               {schedules.map((schedule) => {
                 const busy = busyId === schedule.id;
-                const hasZones = schedule.zone_ids.length > 0 && schedule.missing_zone_ids.length === 0;
+                const hasZones = directMode || (schedule.zone_ids.length > 0 && schedule.missing_zone_ids.length === 0);
                 return (
                   <article key={schedule.id} className={cx("card schedule-card", !schedule.enabled && "is-disabled", editingId === schedule.id && "is-editing")}>
                     <div className="schedule-card-top">
@@ -471,7 +483,12 @@ export function SchedulesPage() {
                     </div>
 
                     <div className="schedule-zones">
-                      {schedule.zones.length > 0 ? (
+                      {directMode ? (
+                        <span className="zone-tag" style={{ "--zone-color": "#60a5fa" } as React.CSSProperties}>
+                          <span style={{ background: "#60a5fa" }} />
+                          {directLabel} supervisado
+                        </span>
+                      ) : schedule.zones.length > 0 ? (
                         schedule.zones.map((zone) => (
                           <span key={zone.id} className="zone-tag" style={{ "--zone-color": zone.color } as React.CSSProperties}>
                             <span style={{ background: zone.color }} />
@@ -481,7 +498,7 @@ export function SchedulesPage() {
                       ) : (
                         <span className="zone-tag muted-tag">Zonas eliminadas</span>
                       )}
-                      {schedule.missing_zone_ids.length > 0 && schedule.zones.length > 0 && (
+                      {!directMode && schedule.missing_zone_ids.length > 0 && schedule.zones.length > 0 && (
                         <span className="zone-tag muted-tag">+{schedule.missing_zone_ids.length} eliminada{schedule.missing_zone_ids.length === 1 ? "" : "s"}</span>
                       )}
                     </div>
@@ -546,10 +563,10 @@ export function SchedulesPage() {
           <div className="schedules-note">
             <Info size={15} />
             <span>
-              Los horarios se ejecutan en la zona horaria del servidor ({state.server_timezone}). Si la app está en
-              ahorro de energía, la cámara se activa automáticamente {Math.round(settings.schedule_prewake_s)} s antes de
-              cada horario para detectar la barredora. Si no está visible en ese momento, la limpieza no se inicia y se
-              muestra el aviso en el panel.
+              Los horarios se ejecutan en la zona horaria del servidor ({state.server_timezone}) sin necesidad de tener
+              la web abierta. La app despierta la cámara automáticamente {Math.round(settings.schedule_prewake_s)} s
+              antes y lanza la limpieza a la hora indicada; si el marcador no está visible, la misión espera a
+              detectarlo (o exige verlo si desactivaste «Permitir iniciar sin ver el marcador ArUco»).
             </span>
           </div>
         </section>

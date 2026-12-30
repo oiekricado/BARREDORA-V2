@@ -90,6 +90,64 @@ def test_power_save_api_health_does_not_wake_but_api_does(tmp_path):
         assert client.get("/health").json()["status"] == "ok"
 
 
+def test_scheduler_starts_mission_without_web_while_hibernating(tmp_path, monkeypatch):
+    env = make_env(tmp_path)
+    ctrl = Controller(env)
+    ctrl.start()
+    try:
+        tz = ZoneInfo("America/Mexico_City")
+        fixed_now = real_datetime(2026, 1, 5, 11, 0, 0, tzinfo=tz)  # lunes
+
+        class FakeDateTime(real_datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return fixed_now.astimezone(tz) if tz is not None else fixed_now
+
+        monkeypatch.setattr(controller_module, "datetime", FakeDateTime)
+        # Estrategia Punto sin zonas: el horario debe poder ejecutarse sin web.
+        ctrl.update_settings(
+            {
+                "cleaning_mode": "spot",
+                "spot_clean_duration_min": 0.05,
+                "auto_dock_on_complete": True,
+                "power_save_enabled": True,
+                "idle_sleep_after_s": 1.0,
+                "schedule_prewake_s": 30.0,
+            }
+        )
+        sched = ctrl.create_schedule(
+            {"name": "Punto lunes", "time": "11:00", "days": [0], "zone_ids": [], "enabled": True}
+        )
+        assert sched["next_run"] is not None
+        wait_until(lambda: not ctrl.get_state()["reconfiguring"], timeout=4.0)
+        time.sleep(1.9)
+        assert ctrl.get_state()["power"]["sleeping"] is True
+
+        # Sin ninguna llamada a la API y aún hibernando, el planificador lanza
+        # la misión y despierta la cámara.
+        ctrl._scheduler_tick()
+        assert wait_until(
+            lambda: ctrl.get_state()["mission"] is not None
+            and ctrl.get_state()["mission"]["mode"] == "spot",
+            timeout=4.0,
+        )
+        assert wait_until(
+            lambda: not ctrl.get_state()["power"]["sleeping"]
+            and ctrl.get_state()["camera"]["online"]
+            and ctrl.get_state()["tracking"]["detected"],
+            timeout=5.0,
+        )
+        assert wait_until(
+            lambda: ctrl.get_state()["mission"]["state"] == "completed",
+            timeout=8.0,
+        )
+        st = ctrl.get_state()
+        assert st["mission"]["dock_status"] == "sent"
+        assert ctrl.list_schedules()[0]["last_run_at"] is not None
+    finally:
+        ctrl.stop()
+
+
 def test_scheduler_prewakes_before_scheduled_time(tmp_path, monkeypatch):
     env = make_env(tmp_path)
     ctrl = Controller(env)
